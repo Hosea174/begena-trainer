@@ -39,6 +39,8 @@ const LEARN_NEIGHBORS = { thumb: ["index", "pinky"], ...ADJACENT_FINGERS };
 const SAME_FINGER_COOLDOWN_MS = 85;
 const OTHER_FINGER_LOCK_MS = 180;
 const COUPLED_FINGER_LOCK_MS = 210;
+const MIN_FINGER_TRANSITION_MS = 50;
+const TRANSITION_SPEED_RATIO = 0.56;
 const ARM_MOTION_LOCK_BONUS_MS = 120;
 const REBOUND_FRACTION = 0.45;
 const REBOUND_FULL_MS = 260;
@@ -275,7 +277,7 @@ export class FingerDetector {
     return clamp(0.2 + (0.8 * (speed - this.minSpeed())) / FingerDetector.SPEED_RANGE_DEG_PER_S, 0.12, 1);
   }
 
-  update(angleDeg, nowMs, armMotion = 0) {
+  update(angleDeg, nowMs, armMotion = 0, thresholdScale = 1) {
     if (!Number.isFinite(angleDeg)) return null;
     if (!Number.isFinite(this.smoothed)) {
       this.smoothed = angleDeg;
@@ -299,7 +301,7 @@ export class FingerDetector {
 
     const baseThresh = this.threshold();
     const motionAdd = Math.min(baseThresh * 0.35, 6, Math.max(0, 39 - baseThresh)) * motion;
-    const thresh = baseThresh + motionAdd;
+    const thresh = baseThresh * thresholdScale + motionAdd;
     const minSpd = this.minSpeed() * (1 + 0.22 * motion);
     const driftRate = FingerDetector.BASELINE_DRIFT_DEG_PER_S + 40 * motion;
     const driftLimit = minSpd * (0.5 + 0.12 * motion);
@@ -421,6 +423,9 @@ export function createHandProcessor({ playingHand = "Left", sensitivity = 0.1 } 
   let pairWinner = COUPLED_PAIRS.map(() => null);
   let pairDefer = COUPLED_PAIRS.map(() => 0);
   let lastPluckAt = -Infinity;
+  let lastPluckFinger = null;
+  let lastPluckPeak = 0;
+  let lastPluckSpeed = 0;
   let smoothPalm = null;
   let prevSmoothPalmAt = 0;
   let palmTurnRate = 0;
@@ -485,6 +490,10 @@ export function createHandProcessor({ playingHand = "Left", sensitivity = 0.1 } 
   }
 
   function resetDetectors() {
+    lastPluckFinger = null;
+    lastPluckAt = -Infinity;
+    lastPluckPeak = 0;
+    lastPluckSpeed = 0;
     for (const finger of FINGER_NAMES) {
       detectors[finger].reset();
       neighborLockUntil[finger] = 0;
@@ -532,23 +541,48 @@ export function createHandProcessor({ playingHand = "Left", sensitivity = 0.1 } 
     playSeen = false;
   }
 
+  function isIndependentCurl(finger, nowMs) {
+    // Keep the lock for dragged fingers, but allow a strong curl once the
+    // previous finger has started releasing.
+    if (!lastPluckFinger || finger === lastPluckFinger || nowMs - lastPluckAt < MIN_FINGER_TRANSITION_MS) return false;
+    const prior = detectors[lastPluckFinger];
+    const next = detectors[finger];
+    return (prior.excursion < lastPluckPeak * 0.45 || prior.speed < -20) &&
+      next.excursion >= lastPluckPeak * 0.68 &&
+      next.speed > 0 && next.peakSpeed >= Math.max(150, lastPluckSpeed * TRANSITION_SPEED_RATIO);
+  }
+
   function resolveCoupled(candidates, nowMs) {
     let list = candidates;
     COUPLED_PAIRS.forEach(({ a, b, bias }, idx) => {
       const detA = detectors[a];
       const detB = detectors[b];
       const matched = list.filter(item => item.finger === a || item.finger === b);
+      const handoff = matched.find(item =>
+        isCoupledPair(item.finger, lastPluckFinger) && isIndependentCurl(item.finger, nowMs)
+      );
+      if (handoff) {
+        pairLocked[idx] = true;
+        pairWinner[idx] = handoff.finger;
+        pairLockedAt[idx] = nowMs;
+        pairDefer[idx] = 0;
+        list = list.filter(item => !matched.includes(item) || item === handoff);
+        return;
+      }
       if (pairLocked[idx]) {
         const winner = pairWinner[idx];
         const partner = winner === a ? b : a;
         const detWinner = winner ? detectors[winner] : null;
+        const follow = matched.find(item => item.finger === partner);
         if ((detWinner ? detWinner.isOpen() : detA.isOpen() && detB.isOpen()) || nowMs - pairLockedAt[idx] > 280) {
           pairLocked[idx] = false;
           pairDefer[idx] = 0;
           pairWinner[idx] = null;
         } else {
-          if (detWinner && (detWinner.speed >= -20 || nowMs - pairLockedAt[idx] < 150)) {
-            detectors[partner].disarm();
+          // Recheck a rejected curl if it grows into a separate movement.
+          if (follow) {
+            detectors[partner].armed = true;
+            detectors[partner].lastStrikeAt = follow.prevStrikeAt;
           }
           const repeat = winner ? matched.find(item => item.finger === winner) : null;
           list = list.filter(item => !matched.includes(item));
@@ -602,8 +636,12 @@ export function createHandProcessor({ playingHand = "Left", sensitivity = 0.1 } 
       }
       pairDefer[idx] = 0;
       const winner = scoreB >= scoreA ? b : a;
-      const partner = winner === a ? b : a;
       const winnerItem = matched.find(item => item.finger === winner);
+      const rejected = matched.find(item => item.finger !== winner);
+      if (rejected) {
+        detectors[rejected.finger].armed = true;
+        detectors[rejected.finger].lastStrikeAt = rejected.prevStrikeAt;
+      }
       const prevStrikeAt = winnerItem?.prevStrikeAt ?? detectors[winner].lastStrikeAt;
       const peakSpeed = Math.max(...matched.map(item => item.speed), detectors[winner].peakSpeed);
       list = list.filter(item => !matched.includes(item));
@@ -614,7 +652,6 @@ export function createHandProcessor({ playingHand = "Left", sensitivity = 0.1 } 
         prevStrikeAt,
       });
       detectors[winner].markStruck(nowMs);
-      detectors[partner].disarm();
       pairLocked[idx] = true;
       pairLockedAt[idx] = nowMs;
       pairWinner[idx] = winner;
@@ -716,13 +753,20 @@ export function createHandProcessor({ playingHand = "Left", sensitivity = 0.1 } 
 
         const candidates = [];
         const progress = {};
+        const angles = Object.fromEntries(FINGER_NAMES.map(finger => [finger, fingerCurlDeg(metricPoints, finger)]));
         for (const finger of FINGER_NAMES) {
           const detector = detectors[finger];
-          const angle = fingerCurlDeg(metricPoints, finger);
+          const isolatedIndex = finger === "index" && FINGER_NAMES.every(other =>
+            other === finger || angles[other] - detectors[other].baseline < detectors[other].threshold() * 0.55
+          );
           const prevStrikeAt = detector.lastStrikeAt;
-          const strike = detector.update(angle, nowMs, armMotion);
+          const strike = detector.update(angles[finger], nowMs, armMotion, isolatedIndex ? 0.88 : 1);
           progress[finger] = detector.progress;
           if (strike) candidates.push({ ...strike, finger, prevStrikeAt });
+        }
+        if (lastPluckFinger) {
+          lastPluckPeak = Math.max(lastPluckPeak, detectors[lastPluckFinger].excursion);
+          lastPluckSpeed = Math.max(lastPluckSpeed, detectors[lastPluckFinger].speed);
         }
         entry.progress = progress;
         learnFromBouts(nowMs);
@@ -846,8 +890,10 @@ export function createHandProcessor({ playingHand = "Left", sensitivity = 0.1 } 
         filtered = dedupeAdjacent(filtered);
 
         for (const strike of filtered) {
-          if (nowMs < neighborLockUntil[strike.finger]) {
-            if (neighborLockUntil[strike.finger] - nowMs <= 60) {
+          const lockRemaining = neighborLockUntil[strike.finger] - nowMs;
+          if (lockRemaining > 0 && !isIndependentCurl(strike.finger, nowMs)) {
+            const strongRise = lastPluckFinger && detectors[strike.finger].peakSpeed > lastPluckSpeed * TRANSITION_SPEED_RATIO;
+            if (lockRemaining <= 60 || strongRise) {
               detectors[strike.finger].armed = true;
               detectors[strike.finger].lastStrikeAt = Number.isFinite(strike.prevStrikeAt)
                 ? strike.prevStrikeAt
@@ -866,10 +912,12 @@ export function createHandProcessor({ playingHand = "Left", sensitivity = 0.1 } 
           if (nowMs < cooldownUntil[stringIndex]) continue;
           cooldownUntil[stringIndex] = nowMs + SAME_FINGER_COOLDOWN_MS;
           lastPluckAt = nowMs;
+          lastPluckFinger = strike.finger;
+          lastPluckPeak = detectors[strike.finger].excursion;
+          lastPluckSpeed = strike.speed;
           const motionLockBonus = Math.round(ARM_MOTION_LOCK_BONUS_MS * armMotion);
           for (const other of FINGER_NAMES) {
             if (other === strike.finger) continue;
-            const detOther = detectors[other];
             const isCoupled = isCoupledPair(strike.finger, other);
             const isThumbPinky =
               (strike.finger === "thumb" && other === "pinky") ||
@@ -877,9 +925,6 @@ export function createHandProcessor({ playingHand = "Left", sensitivity = 0.1 } 
             const lockMs =
               (isCoupled || isThumbPinky ? COUPLED_FINGER_LOCK_MS : OTHER_FINGER_LOCK_MS) + motionLockBonus;
             neighborLockUntil[other] = Math.max(neighborLockUntil[other], nowMs + lockMs);
-            if (isCoupled || (detOther.excursion > detOther.threshold() * 0.25 && detOther.speed > 0)) {
-              detOther.disarm();
-            }
           }
           frame.plucks.push({
             finger: strike.finger,

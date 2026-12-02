@@ -6,9 +6,9 @@ const SEEDS = 12;
 const FPS = [30, 60];
 
 // Runs `events` over several noise seeds and camera rates and returns the pluck sequences.
-function sequences(events, opts = {}, seeds = SEEDS) {
+function sequences(events, { rates = FPS, ...opts } = {}, seeds = SEEDS) {
   const out = [];
-  for (const fps of FPS) {
+  for (const fps of rates) {
     for (let seed = 1; seed <= seeds; seed++) {
       out.push({ fps, seed, got: simulate(events, { fps, seed, noise: 1.5, ...opts }).map(p => p.finger) });
     }
@@ -187,5 +187,22 @@ describe("gentle plucks", () => {
 
   test("resting hand jitter is not read as plucks", () => {
     for (const { got } of sequences([], { noise: 2.5, durationMs: 4000 })) expect(got).toEqual([]);
+  });
+});
+
+describe("quick descending keyboard runs (pinky-first)", () => {
+  for (const spacing of [110, 145]) {
+    test(`4-3-2-1 plays every note with ${spacing} ms between curls`, () => {
+      const fingers = ["index", "middle", "ring", "pinky"];
+      const events = fingers.map((finger, i) => ({
+        finger, start: 300 + i * spacing, amp: 50, rise: 75, hold: 0, fall: 90,
+      }));
+      expectAll(events, fingers, { rates: [30, 60, 84], sympathy: 0.25, coupling: 0.45 });
+    });
+  }
+
+  test("a light index curl still plays when the hand starts partially bent", () => {
+    const restCurl = { thumb: 8, index: 28, middle: 8, ring: 10, pinky: 12 };
+    expectAll([{ finger: "index", start: 300, amp: 20, rise: 125 }], ["index"], { rates: [30, 60, 84], restCurl, noise: 1 });
   });
 });
