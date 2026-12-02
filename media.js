@@ -1,0 +1,1481 @@
+export const FINGER_NAMES = ["thumb", "index", "middle", "ring", "pinky"];
+export const FINGER_TIPS = { thumb: 4, index: 8, middle: 12, ring: 16, pinky: 20 };
+export const FINGER_NUMBERS = { thumb: 1, index: 2, middle: 3, ring: 4, pinky: 5 };
+export const FINGER_COLORS = {
+  thumb: "#e9866e",
+  index: "#e7bd5d",
+  middle: "#83ba95",
+  ring: "#8faedf",
+  pinky: "#baa0d2",
+};
+export const HAND_CONNECTIONS = [
+  [0, 1], [1, 2], [2, 3], [3, 4],
+  [0, 5], [5, 6], [6, 7], [7, 8],
+  [5, 9], [9, 10], [10, 11], [11, 12],
+  [9, 13], [13, 14], [14, 15], [15, 16],
+  [13, 17], [17, 18], [18, 19], [19, 20],
+  [0, 17],
+];
+
+const PLAY_STRING_NUMBERS = [1, 4, 6, 8, 10];
+const PLAY_STRING_MAP = { thumb: 1, index: 4, middle: 6, ring: 8, pinky: 10 };
+const FINGER_CHAINS = {
+  thumb: [0, 1, 2, 3, 4],
+  index: [0, 5, 6, 7, 8],
+  middle: [0, 9, 10, 11, 12],
+  ring: [0, 13, 14, 15, 16],
+  pinky: [0, 17, 18, 19, 20],
+};
+const FINGER_SCALES = { thumb: 0.45, index: 0.5, middle: 0.55, ring: 0.54, pinky: 0.44 };
+const SPEED_SCALES = { thumb: 0.35, index: 0.42, middle: 0.45, ring: 0.48, pinky: 0.38 };
+const COUPLED_PAIRS = [{ a: "ring", b: "pinky", bias: 1.04 }];
+const ADJACENT_FINGERS = {
+  index: ["middle"],
+  middle: ["index", "ring"],
+  ring: ["middle", "pinky"],
+  pinky: ["ring", "middle"],
+};
+const LEARN_NEIGHBORS = { thumb: ["index", "pinky"], ...ADJACENT_FINGERS };
+const SAME_FINGER_COOLDOWN_MS = 85;
+const OTHER_FINGER_LOCK_MS = 180;
+const COUPLED_FINGER_LOCK_MS = 210;
+const ARM_MOTION_LOCK_BONUS_MS = 120;
+
+function isCoupledPair(a, b) {
+  return COUPLED_PAIRS.some(p => (p.a === a && p.b === b) || (p.b === a && p.a === b));
+}
+
+const CDN_VISION_URL = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21";
+const CDN_HAND_MODEL = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";
+
+const clamp = (value, min, max) => (value < min ? min : value > max ? max : value);
+const lerp = (a, b, t) => a + (b - a) * t;
+
+function vecSub(a, b) {
+  return { x: a.x - b.x, y: a.y - b.y, z: (a.z ?? 0) - (b.z ?? 0) };
+}
+
+function vecDist(a, b) {
+  return Math.hypot(a.x - b.x, a.y - b.y, (a.z ?? 0) - (b.z ?? 0));
+}
+
+function angleBetweenDeg(u, v) {
+  const magU = Math.hypot(u.x, u.y, u.z);
+  const magV = Math.hypot(v.x, v.y, v.z);
+  if (magU < 1e-9 || magV < 1e-9) return 0;
+  const cos = clamp((u.x * v.x + u.y * v.y + u.z * v.z) / (magU * magV), -1, 1);
+  return (Math.acos(cos) * 180) / Math.PI;
+}
+
+function projectOut(v, axis) {
+  const d = v.x * axis.x + v.y * axis.y + v.z * axis.z;
+  return { x: v.x - d * axis.x, y: v.y - d * axis.y, z: v.z - d * axis.z };
+}
+
+function vecCross(a, b) {
+  return {
+    x: a.y * b.z - a.z * b.y,
+    y: a.z * b.x - a.x * b.z,
+    z: a.x * b.y - a.y * b.x,
+  };
+}
+
+function vecNorm(v) {
+  const len = Math.hypot(v.x, v.y, v.z);
+  return len < 1e-9 ? null : { x: v.x / len, y: v.y / len, z: v.z / len };
+}
+
+// Uses the full palm span (wrist, index/middle/pinky MCPs) for smoothed diagnostic
+// palm-orientation telemetry.
+function computePalmBasis(landmarks) {
+  const wrist = landmarks[0];
+  const idxMcp = landmarks[5];
+  const midMcp = landmarks[9];
+  const pinkyMcp = landmarks[17];
+  if (!wrist || !idxMcp || !midMcp || !pinkyMcp) return null;
+  const up = vecNorm(vecSub(midMcp, wrist));
+  if (!up) return null;
+  const across = vecNorm(projectOut(vecSub(pinkyMcp, idxMcp), up));
+  if (!across) return null;
+  const normal = vecNorm(vecCross(up, across));
+  if (!normal) return null;
+  return { up, across, normal };
+}
+
+// MCP flexion measured against the palm's long axis (wrist -> middle knuckle) inside the
+// flexion plane. Projecting out the knuckle line removes sideways spread while preserving
+// full pinky curl sensitivity during real flexion.
+function mcpFlexDeg(landmarks, finger) {
+  const wrist = landmarks[0];
+  const midMcp = landmarks[9];
+  const idxMcp = landmarks[5];
+  const pinkyMcp = landmarks[17];
+  const chain = FINGER_CHAINS[finger];
+  const mcp = landmarks[chain[1]];
+  const pip = landmarks[chain[2]];
+  if (!wrist || !midMcp || !idxMcp || !pinkyMcp || !mcp || !pip) return NaN;
+  const lateral = vecSub(pinkyMcp, idxMcp);
+  const latLen = Math.hypot(lateral.x, lateral.y, lateral.z);
+  if (latLen < 1e-9) return NaN;
+  const axis = { x: lateral.x / latLen, y: lateral.y / latLen, z: lateral.z / latLen };
+  return angleBetweenDeg(projectOut(vecSub(midMcp, wrist), axis), projectOut(vecSub(pip, mcp), axis));
+}
+
+export function fingerCurlDeg(landmarks, finger) {
+  const chain = FINGER_CHAINS[finger];
+  let total = 0;
+  let start = 0;
+  if (finger !== "thumb") {
+    const mcp = mcpFlexDeg(landmarks, finger);
+    if (Number.isFinite(mcp)) {
+      total = mcp;
+      start = 1;
+    }
+  }
+  for (let i = start; i < chain.length - 2; i++) {
+    const p0 = landmarks[chain[i]];
+    const p1 = landmarks[chain[i + 1]];
+    const p2 = landmarks[chain[i + 2]];
+    if (!p0 || !p1 || !p2) return 0;
+    total += angleBetweenDeg(vecSub(p1, p0), vecSub(p2, p1));
+  }
+  return total;
+}
+
+export function isFist(landmarks) {
+  const wrist = landmarks[0];
+  if (!wrist) return false;
+  const pairs = [[8, 6], [12, 10], [16, 14], [20, 18]];
+  let folded = 0;
+  for (const [tipIdx, pipIdx] of pairs) {
+    const tip = landmarks[tipIdx];
+    const pip = landmarks[pipIdx];
+    if (tip && pip && vecDist(tip, wrist) < vecDist(pip, wrist)) folded++;
+  }
+  return folded >= 3;
+}
+
+export class FingerDetector {
+  static BASELINE_DRIFT_DEG_PER_S = 30;
+  static BASELINE_DROP_DEG_PER_S = 120;
+  static SPEED_RANGE_DEG_PER_S = 900;
+  static MIN_REPEAT_MS = 95;
+
+  static GAIN_FLOOR = 0.8;
+
+  constructor(scale = 1, speedScale = scale) {
+    this.scale = scale;
+    this.speedScale = speedScale;
+    this.sensitivity = 0.5;
+    // Per-finger threshold multiplier learned from near-miss curls. It survives reset()
+    // so a hand dropping out of frame does not throw away what was learned.
+    this.gain = 1;
+    this.noise = 3; // degrees; conservative prior until real jitter is measured
+    this.reset();
+  }
+
+  baseThreshold() {
+    return lerp(40, 14, this.sensitivity) * this.scale;
+  }
+
+  threshold() {
+    return this.baseThreshold() * this.gain;
+  }
+
+  minSpeed() {
+    return lerp(260, 90, this.sensitivity) * this.speedScale * this.gain;
+  }
+
+  reset() {
+    this.smoothed = NaN;
+    this.baseline = 0;
+    this.restBaseline = 0;
+    this.lastT = 0;
+    this.progress = 0;
+    this.speed = 0;
+    this.excursion = 0;
+    this.peakSpeed = 0;
+    this.strikePeak = 0;
+    this.lastStrikeAt = -Infinity;
+    this.armed = false;
+    this.frames = 0;
+    this.bout = null;
+    this.finishedBout = null;
+    this.raw1 = NaN;
+    this.raw2 = NaN;
+  }
+
+  // Frame-to-frame tracking jitter, in degrees (std-dev estimate), from the second
+  // difference of the raw angle. Smooth deliberate curls add little to it, and any they
+  // do add only makes the learner more cautious.
+  trackJitter(angleDeg) {
+    if (Number.isFinite(this.raw2)) {
+      const second = Math.abs(angleDeg - 2 * this.raw1 + this.raw2) / 1.95;
+      this.noise += 0.03 * (Math.min(second, this.noise * 8 + 1) - this.noise);
+    }
+    this.raw2 = this.raw1;
+    this.raw1 = angleDeg;
+  }
+
+  // A bout is one curl-and-release movement. Finished bouts feed the gain learner.
+  trackBout(excursion, thresh, nowMs) {
+    if (!this.bout) {
+      if (excursion >= thresh * 0.4 && this.speed > 0) {
+        this.bout = { peak: excursion, peakSpeed: this.peakSpeed, fired: false, neighborNorm: 0, startedAt: nowMs, frames: 1 };
+      }
+      return;
+    }
+    this.bout.frames++;
+    this.bout.peak = Math.max(this.bout.peak, excursion);
+    this.bout.peakSpeed = Math.max(this.bout.peakSpeed, this.peakSpeed);
+    if (excursion < thresh * 0.3) {
+      this.finishedBout = this.bout;
+      this.bout = null;
+    }
+  }
+
+  takeFinishedBout() {
+    const bout = this.finishedBout;
+    this.finishedBout = null;
+    return bout;
+  }
+
+  get isArmed() {
+    return this.armed;
+  }
+
+  disarm() {
+    this.armed = false;
+    if (Number.isFinite(this.smoothed)) this.strikePeak = this.smoothed;
+    this.lastStrikeAt = -Infinity;
+  }
+
+  markStruck(nowMs) {
+    this.armed = false;
+    this.strikePeak = Number.isFinite(this.smoothed) ? this.smoothed : 0;
+    this.lastStrikeAt = nowMs;
+  }
+
+  isOpen() {
+    return this.smoothed - this.restBaseline < this.threshold() * 0.5;
+  }
+
+  velocityFor(speed) {
+    return clamp(0.2 + (0.8 * (speed - this.minSpeed())) / FingerDetector.SPEED_RANGE_DEG_PER_S, 0.12, 1);
+  }
+
+  update(angleDeg, nowMs, armMotion = 0) {
+    if (!Number.isFinite(angleDeg)) return null;
+    if (!Number.isFinite(this.smoothed)) {
+      this.smoothed = angleDeg;
+      this.baseline = angleDeg;
+      this.restBaseline = angleDeg;
+      this.lastT = nowMs;
+      this.frames = 1;
+      return null;
+    }
+
+    const motion = clamp(Number.isFinite(armMotion) ? armMotion : 0, 0, 1);
+    const dt = clamp((nowMs - this.lastT) / 1000, 1 / 240, 0.25);
+    this.lastT = nowMs;
+    this.trackJitter(angleDeg);
+    const prev = this.smoothed;
+    this.smoothed = prev + 0.7 * (angleDeg - prev);
+    const speed = (this.smoothed - prev) / dt;
+    this.speed = speed;
+    this.peakSpeed = Math.max(speed, this.peakSpeed * Math.exp(-dt / 0.12));
+
+    const baseThresh = this.threshold();
+    const motionAdd = Math.min(baseThresh * 0.35, 6, Math.max(0, 39 - baseThresh)) * motion;
+    const thresh = baseThresh + motionAdd;
+    const minSpd = this.minSpeed() * (1 + 0.22 * motion);
+    const driftRate = FingerDetector.BASELINE_DRIFT_DEG_PER_S + 40 * motion;
+    const driftLimit = minSpd * (0.5 + 0.12 * motion);
+    const drift = Math.abs(speed) < driftLimit ? driftRate * dt : 0;
+    const dropCap = this.frames < 4 ? Infinity : FingerDetector.BASELINE_DROP_DEG_PER_S * dt;
+    const nextRest = this.smoothed < this.restBaseline
+      ? Math.max(this.smoothed, this.restBaseline - dropCap)
+      : Math.min(this.smoothed, this.restBaseline + drift);
+    this.restBaseline = nextRest;
+    this.baseline = this.smoothed < this.baseline
+      ? Math.max(this.restBaseline, this.smoothed)
+      : Math.min(this.smoothed, this.baseline + drift);
+
+    const excursion = this.smoothed - this.baseline;
+    this.excursion = excursion;
+    const sinceStrike = nowMs - this.lastStrikeAt;
+    const isRepeat = sinceStrike <= 750;
+    const activeThresh = isRepeat
+      ? Math.min(thresh, Math.max(10, this.noise * 3.5, thresh * 0.78))
+      : thresh;
+    const activeMinSpd = isRepeat ? minSpd * 0.78 : minSpd;
+    this.progress = clamp(excursion / activeThresh, 0, 1);
+    this.frames++;
+    this.trackBout(excursion, baseThresh, nowMs);
+
+    if (!this.armed) {
+      this.strikePeak = Math.max(this.strikePeak, this.smoothed);
+      const rebound = this.strikePeak - this.smoothed;
+      const fullOpen = this.smoothed - this.restBaseline < baseThresh * 0.5;
+      const partialRebound = rebound >= Math.max(9.5, baseThresh * 0.5) && speed <= 0;
+      if (fullOpen || partialRebound) {
+        this.armed = true;
+        if (!fullOpen) {
+          this.baseline = this.smoothed;
+          this.excursion = 0;
+          this.progress = 0;
+        } else {
+          this.baseline = this.restBaseline;
+        }
+        this.peakSpeed = 0;
+      }
+      return null;
+    }
+    if (
+      this.frames > 2 &&
+      sinceStrike >= FingerDetector.MIN_REPEAT_MS &&
+      excursion >= activeThresh &&
+      this.peakSpeed >= activeMinSpd &&
+      speed > 0
+    ) {
+      this.armed = false;
+      this.strikePeak = this.smoothed;
+      this.lastStrikeAt = nowMs;
+      if (this.bout) this.bout.fired = true;
+      return { velocity: this.velocityFor(this.peakSpeed), speed: this.peakSpeed };
+    }
+    return null;
+  }
+}
+
+export function filterSimultaneous(candidates, ratio = 0.55) {
+  if (candidates.length < 2) return candidates;
+  const maxSpeed = Math.max(...candidates.map(c => c.speed));
+  return candidates.filter(c => c.speed >= maxSpeed * ratio);
+}
+
+export function filterSympathetic(candidates, getState, excRatio = 1.22, spdRatio = 1.1) {
+  return candidates.filter(candidate => {
+    const self = getState(candidate.finger);
+    const selfExc = self.excursion ?? self.amount ?? 0;
+    const selfSpd = self.peakSpeed ?? candidate.speed ?? 0;
+    return !(ADJACENT_FINGERS[candidate.finger] ?? []).some(neighbor => {
+      if (isCoupledPair(candidate.finger, neighbor)) return false;
+      const state = getState(neighbor);
+      const nbExc = state.excursion ?? state.amount ?? 0;
+      const nbSpd = state.peakSpeed ?? 0;
+      const effExcRatio = candidate.finger === "pinky" && neighbor === "middle" ? 1.45 : excRatio;
+      return state.moving && nbExc >= effExcRatio * selfExc && nbSpd >= spdRatio * selfSpd;
+    });
+  });
+}
+
+export function createHandProcessor({ playingHand = "Left", sensitivity = 0.1 } = {}) {
+  const detectors = Object.fromEntries(
+    // Thumb, ring, and pinky curls cover shorter angular excursions and speeds.
+    FINGER_NAMES.map(finger => [
+      finger,
+      new FingerDetector(FINGER_SCALES[finger], SPEED_SCALES[finger]),
+    ]),
+  );
+  let activeHand = playingHand === "Right" ? "Right" : "Left";
+  let cooldownUntil = new Float64Array(10);
+  const neighborLockUntil = Object.fromEntries(FINGER_NAMES.map(finger => [finger, 0]));
+  let fistFrames = 0;
+  let openFrames = 0;
+  let fistOn = false;
+  let playSeen = false;
+  let pairLocked = COUPLED_PAIRS.map(() => false);
+  let pairLockedAt = COUPLED_PAIRS.map(() => 0);
+  let pairWinner = COUPLED_PAIRS.map(() => null);
+  let pairDefer = COUPLED_PAIRS.map(() => 0);
+  let lastPluckAt = -Infinity;
+  let smoothPalm = null;
+  let prevSmoothPalmAt = 0;
+  let palmTurnRate = 0;
+  let prevPalm2d = null;
+  let prevPalmLen2d = 0;
+  let prevPalm2dAt = 0;
+  let armMoveSpeed = 0;
+  let armMotion = 0;
+
+  // Gain learner. When a finger makes a clear, quick curl that leads its neighbours but
+  // stops short of the threshold, and nothing else played, the camera is probably
+  // under-reading that finger. Lower its threshold toward that curl, never below
+  // GAIN_FLOOR. Curls that overshoot the threshold by a wide margin ease it back up.
+  function learnFromBouts(nowMs) {
+    if (palmTurnRate >= 60 || armMotion > 0.2) {
+      for (const finger of FINGER_NAMES) detectors[finger].takeFinishedBout();
+      return;
+    }
+    for (const finger of FINGER_NAMES) {
+      const det = detectors[finger];
+      if (det.bout) {
+        for (const nb of FINGER_NAMES) {
+          if (nb === finger) continue;
+          const nbDet = detectors[nb];
+          det.bout.neighborNorm = Math.max(det.bout.neighborNorm, nbDet.excursion / nbDet.threshold());
+        }
+      }
+      const bout = det.takeFinishedBout();
+      // The thumb's short chain is the jitteriest signal, so it keeps its fixed threshold.
+      if (!bout || finger === "thumb") continue;
+      const thresh = det.threshold();
+      const norm = bout.peak / thresh;
+      if (bout.fired) {
+        if (norm > 1.8) det.gain = Math.min(1, det.gain + 0.05);
+        continue;
+      }
+      const duration = nowMs - bout.startedAt;
+      const deliberate =
+        norm >= 0.55 &&
+        norm < 1 &&
+        bout.frames >= 4 &&
+        duration >= 120 &&
+        duration < 900 &&
+        bout.peak >= det.noise * 5 &&
+        bout.peakSpeed >= det.minSpeed() * 0.7 &&
+        bout.neighborNorm < 0.45 &&
+        nowMs - lastPluckAt > duration + 150;
+      if (!deliberate) continue;
+      // Aim the threshold just under this curl, but keep it well clear of resting jitter.
+      const target = Math.max(bout.peak / 1.15, det.noise * 5) / det.baseThreshold();
+      if (target < det.gain) {
+        det.gain = Math.max(FingerDetector.GAIN_FLOOR, det.gain + 0.5 * (target - det.gain));
+      }
+    }
+  }
+  function setSensitivity(next) {
+    const val = clamp(Number.isFinite(next) ? next : 0.1, 0, 1);
+    for (const finger of FINGER_NAMES) {
+      detectors[finger].sensitivity = val;
+      detectors[finger].gain = 1;
+    }
+  }
+
+  function resetDetectors() {
+    for (const finger of FINGER_NAMES) {
+      detectors[finger].reset();
+      neighborLockUntil[finger] = 0;
+    }
+    pairLocked = COUPLED_PAIRS.map(() => false);
+    pairLockedAt = COUPLED_PAIRS.map(() => 0);
+    pairWinner = COUPLED_PAIRS.map(() => null);
+    pairDefer = COUPLED_PAIRS.map(() => 0);
+    smoothPalm = null;
+    prevSmoothPalmAt = 0;
+    palmTurnRate = 0;
+    prevPalm2d = null;
+    prevPalmLen2d = 0;
+    prevPalm2dAt = 0;
+    armMoveSpeed = 0;
+    armMotion = 0;
+  }
+
+  function dedupeAdjacent(candidates) {
+    if (candidates.length < 2) return candidates;
+    const dominance = item => detectors[item.finger].excursion * 3 + item.speed;
+    const sorted = [...candidates].sort((a, b) => dominance(b) - dominance(a));
+    const kept = [];
+    for (const item of sorted) {
+      const conflict = kept.some(k => (ADJACENT_FINGERS[k.finger] ?? []).includes(item.finger));
+      if (!conflict) kept.push(item);
+    }
+    return kept;
+  }
+
+  function setPlayingHand(hand) {
+    const normalized = /^right$/i.test(String(hand)) ? "Right" : "Left";
+    if (normalized !== activeHand) {
+      activeHand = normalized;
+      resetDetectors();
+    }
+  }
+
+  function reset() {
+    resetDetectors();
+    cooldownUntil.fill(0);
+    fistFrames = 0;
+    openFrames = 0;
+    fistOn = false;
+    playSeen = false;
+  }
+
+  function resolveCoupled(candidates, nowMs) {
+    let list = candidates;
+    COUPLED_PAIRS.forEach(({ a, b, bias }, idx) => {
+      const detA = detectors[a];
+      const detB = detectors[b];
+      const matched = list.filter(item => item.finger === a || item.finger === b);
+      if (pairLocked[idx]) {
+        const winner = pairWinner[idx];
+        const partner = winner === a ? b : a;
+        const detWinner = winner ? detectors[winner] : null;
+        if ((detWinner ? detWinner.isOpen() : detA.isOpen() && detB.isOpen()) || nowMs - pairLockedAt[idx] > 280) {
+          pairLocked[idx] = false;
+          pairDefer[idx] = 0;
+          pairWinner[idx] = null;
+        } else {
+          if (detWinner && (detWinner.speed >= -20 || nowMs - pairLockedAt[idx] < 150)) {
+            detectors[partner].disarm();
+          }
+          const repeat = winner ? matched.find(item => item.finger === winner) : null;
+          list = list.filter(item => !matched.includes(item));
+          if (repeat) {
+            list.push(repeat);
+            pairLockedAt[idx] = nowMs;
+          }
+          return;
+        }
+      }
+      if (!matched.length) {
+        pairDefer[idx] = 0;
+        return;
+      }
+      const scoreA = detA.excursion / detA.threshold() + (detA.peakSpeed / detA.minSpeed()) * 0.35;
+      const scoreB = (detB.excursion / detB.threshold() + (detB.peakSpeed / detB.minSpeed()) * 0.35) * bias;
+      if (matched.length === 1 && matched[0].finger === b) {
+        if (
+          detA.speed < -40 &&
+          detA.excursion > detB.excursion &&
+          detB.excursion < detB.threshold() * 1.35 &&
+          detB.speed < detB.minSpeed() * 1.2
+        ) {
+          detB.disarm();
+          list = list.filter(item => !matched.includes(item));
+          pairDefer[idx] = 0;
+          return;
+        }
+        if (detA.speed > detA.minSpeed() * 0.55 && scoreA > scoreB * 0.92 && pairDefer[idx] < 2) {
+          pairDefer[idx]++;
+          detB.armed = true;
+          detB.lastStrikeAt = -Infinity;
+          list = list.filter(item => !matched.includes(item));
+          return;
+        }
+      }
+      pairDefer[idx] = 0;
+      const winner = scoreB >= scoreA ? b : a;
+      const partner = winner === a ? b : a;
+      const winnerItem = matched.find(item => item.finger === winner);
+      const prevStrikeAt = winnerItem?.prevStrikeAt ?? detectors[winner].lastStrikeAt;
+      const peakSpeed = Math.max(...matched.map(item => item.speed), detectors[winner].peakSpeed);
+      list = list.filter(item => !matched.includes(item));
+      list.push({
+        finger: winner,
+        speed: peakSpeed,
+        velocity: detectors[winner].velocityFor(peakSpeed),
+        prevStrikeAt,
+      });
+      detectors[winner].markStruck(nowMs);
+      detectors[partner].disarm();
+      pairLocked[idx] = true;
+      pairLockedAt[idx] = nowMs;
+      pairWinner[idx] = winner;
+    });
+    return list;
+  }
+
+  function process(result, nowMs, mirrored = false) {
+    const classifications = result.handedness ?? result.handednesses;
+    const rawHands = (result.landmarks ?? []).map((points, index) => {
+      const top = classifications?.[index]?.[0];
+      return {
+        landmarks: points,
+        world: result.worldLandmarks?.[index],
+        side: top?.categoryName === "Right" ? "Right" : "Left",
+        score: top?.score ?? 0,
+      };
+    });
+
+    if (rawHands.length === 2 && rawHands[0].side === rawHands[1].side) {
+      const weaker = rawHands[0].score < rawHands[1].score ? rawHands[0] : rawHands[1];
+      weaker.side = weaker.side === "Left" ? "Right" : "Left";
+    }
+
+    const frame = { hands: [], plucks: [], dampStart: false, damping: fistOn };
+    let sawPlayHand = false;
+    let sawDampFist = false;
+
+    for (const hand of rawHands) {
+      const metricPoints = hand.world?.length === 21 ? hand.world : hand.landmarks;
+      const viewPoints = hand.landmarks.map(pt => ({ x: mirrored ? 1 - pt.x : pt.x, y: pt.y, z: pt.z ?? 0 }));
+      const role = hand.side === activeHand ? "play" : "damp";
+      const fist = isFist(metricPoints);
+      const entry = { side: hand.side, role, points: viewPoints, fist };
+
+      if (role === "play" && !sawPlayHand) {
+        sawPlayHand = true;
+        const palm = computePalmBasis(metricPoints);
+        if (palm) {
+          if (!smoothPalm) {
+            smoothPalm = palm;
+            palmTurnRate = 0;
+          } else {
+            const palmDt = clamp((nowMs - prevSmoothPalmAt) / 1000, 1 / 240, 0.25);
+            const blendUp = vecNorm({
+              x: lerp(smoothPalm.up.x, palm.up.x, 0.14),
+              y: lerp(smoothPalm.up.y, palm.up.y, 0.14),
+              z: lerp(smoothPalm.up.z, palm.up.z, 0.14),
+            });
+            const blendAcrossRaw = {
+              x: lerp(smoothPalm.across.x, palm.across.x, 0.14),
+              y: lerp(smoothPalm.across.y, palm.across.y, 0.14),
+              z: lerp(smoothPalm.across.z, palm.across.z, 0.14),
+            };
+            const blendAcross = blendUp ? vecNorm(projectOut(blendAcrossRaw, blendUp)) : null;
+            const blendNormal = blendUp && blendAcross ? vecNorm(vecCross(blendUp, blendAcross)) : null;
+            if (blendUp && blendAcross && blendNormal) {
+              const turnDeg = Math.max(
+                angleBetweenDeg(smoothPalm.up, blendUp),
+                angleBetweenDeg(smoothPalm.across, blendAcross),
+                angleBetweenDeg(smoothPalm.normal, blendNormal),
+              );
+              const instantRate = turnDeg / palmDt;
+              palmTurnRate = palmTurnRate * 0.7 + instantRate * 0.3;
+              smoothPalm = { up: blendUp, across: blendAcross, normal: blendNormal };
+            }
+          }
+          prevSmoothPalmAt = nowMs;
+        } else {
+          palmTurnRate = 0;
+          smoothPalm = null;
+        }
+
+        const w2 = viewPoints[0];
+        const m2 = viewPoints[9];
+        if (w2 && m2) {
+          const palm2d = { x: (w2.x + m2.x) * 0.5, y: (w2.y + m2.y) * 0.5 };
+          const palmLen2d = Math.max(0.05, Math.hypot(m2.x - w2.x, m2.y - w2.y));
+          if (prevPalm2d) {
+            const moveDt = clamp((nowMs - prevPalm2dAt) / 1000, 1 / 240, 0.25);
+            const transRate = Math.hypot(palm2d.x - prevPalm2d.x, palm2d.y - prevPalm2d.y) / palmLen2d / moveDt;
+            const zoomRate = Math.abs(palmLen2d - prevPalmLen2d) / palmLen2d / moveDt;
+            const rawSpeed = Math.hypot(transRate, zoomRate * 1.5);
+            armMoveSpeed = rawSpeed > armMoveSpeed
+              ? lerp(armMoveSpeed, rawSpeed, 0.45)
+              : armMoveSpeed * Math.exp(-moveDt / 0.14);
+          } else {
+            armMoveSpeed = 0;
+          }
+          prevPalm2d = palm2d;
+          prevPalmLen2d = palmLen2d;
+          prevPalm2dAt = nowMs;
+          armMotion = clamp((armMoveSpeed - 0.45) / 1.8, 0, 1);
+        } else {
+          prevPalm2d = null;
+          armMoveSpeed = 0;
+          armMotion = 0;
+        }
+
+        const candidates = [];
+        const progress = {};
+        for (const finger of FINGER_NAMES) {
+          const detector = detectors[finger];
+          const angle = fingerCurlDeg(metricPoints, finger);
+          const prevStrikeAt = detector.lastStrikeAt;
+          const strike = detector.update(angle, nowMs, armMotion);
+          progress[finger] = detector.progress;
+          if (strike) candidates.push({ ...strike, finger, prevStrikeAt });
+        }
+        entry.progress = progress;
+        learnFromBouts(nowMs);
+
+        if (candidates.length > 0) {
+          const coCrossed = FINGER_NAMES.filter(f => {
+            const d = detectors[f];
+            return d.excursion >= d.threshold() && d.speed > d.minSpeed() * 0.5;
+          });
+          const coGroups =
+            coCrossed.length - (coCrossed.includes("ring") && coCrossed.includes("pinky") ? 1 : 0);
+          if (coGroups >= 3) {
+            for (const f of coCrossed) detectors[f].disarm();
+            for (const f of FINGER_NAMES) {
+              neighborLockUntil[f] = Math.max(neighborLockUntil[f], nowMs + OTHER_FINGER_LOCK_MS);
+            }
+            candidates.length = 0;
+          }
+        }
+
+        let filtered = filterSympathetic(
+          filterSimultaneous(resolveCoupled(candidates, nowMs)),
+          finger => {
+            const det = detectors[finger];
+            return {
+              excursion: det.excursion,
+              peakSpeed: det.peakSpeed,
+              moving: det.speed > 0 && det.peakSpeed >= det.minSpeed() * 0.55,
+            };
+          },
+        );
+
+        // Whole-hand monophonic arbitration: suppress a weaker simultaneous trigger only if
+        // another armed, unlocked finger is actively leading much harder.
+        filtered = filtered.filter(candidate => {
+          const selfDet = detectors[candidate.finger];
+          const selfNormExc = selfDet.excursion / selfDet.threshold();
+          const selfNormSpd = (selfDet.peakSpeed || candidate.speed || 0) / selfDet.minSpeed();
+          return !FINGER_NAMES.some(other => {
+            if (other === candidate.finger) return false;
+            const otherDet = detectors[other];
+            if (!otherDet.isArmed || nowMs < neighborLockUntil[other]) return false;
+            if (otherDet.speed <= otherDet.minSpeed() * 0.5) return false;
+            const otherNormExc = otherDet.excursion / otherDet.threshold();
+            const otherNormSpd = otherDet.peakSpeed / otherDet.minSpeed();
+            return otherNormExc >= selfNormExc * 1.45 && otherNormSpd >= selfNormSpd * 1.25;
+          });
+        });
+
+        const fingerDomScore = finger => {
+          const det = detectors[finger];
+          return (det.excursion / det.threshold()) * 1.4 + (det.peakSpeed / det.minSpeed()) * 0.6;
+        };
+
+        if (filtered.length >= 3) {
+          for (const item of filtered) detectors[item.finger].disarm();
+          for (const f of FINGER_NAMES) {
+            neighborLockUntil[f] = Math.max(neighborLockUntil[f], nowMs + OTHER_FINGER_LOCK_MS);
+          }
+          filtered = [];
+        } else if (filtered.length === 2) {
+          filtered.sort((a, b) => fingerDomScore(b.finger) - fingerDomScore(a.finger));
+          const [winner, runnerUp] = filtered;
+          detectors[runnerUp.finger].disarm();
+          if (fingerDomScore(winner.finger) < fingerDomScore(runnerUp.finger) * 1.35) {
+            detectors[winner.finger].disarm();
+            for (const f of FINGER_NAMES) {
+              neighborLockUntil[f] = Math.max(neighborLockUntil[f], nowMs + OTHER_FINGER_LOCK_MS);
+            }
+            filtered = [];
+          } else {
+            filtered = [winner];
+          }
+        } else if (filtered.length === 1 && nowMs >= neighborLockUntil[filtered[0].finger]) {
+          const winner = filtered[0];
+          const winnerScore = fingerDomScore(winner.finger);
+          const tiedOther = FINGER_NAMES.find(other => {
+            if (other === winner.finger || isCoupledPair(winner.finger, other)) return false;
+            const otherDet = detectors[other];
+            if (!otherDet.isArmed || nowMs < neighborLockUntil[other]) return false;
+            if (otherDet.speed <= otherDet.minSpeed() * 0.65) return false;
+            if (otherDet.excursion < otherDet.threshold() * 0.78) return false;
+            return winnerScore < fingerDomScore(other) * 1.35;
+          });
+          if (tiedOther) {
+            detectors[winner.finger].disarm();
+            detectors[tiedOther].disarm();
+            for (const f of FINGER_NAMES) {
+              neighborLockUntil[f] = Math.max(neighborLockUntil[f], nowMs + OTHER_FINGER_LOCK_MS);
+            }
+            filtered = [];
+          }
+        }
+        filtered = dedupeAdjacent(filtered);
+
+        for (const strike of filtered) {
+          if (nowMs < neighborLockUntil[strike.finger]) {
+            if (neighborLockUntil[strike.finger] - nowMs <= 60) {
+              detectors[strike.finger].armed = true;
+              detectors[strike.finger].lastStrikeAt = Number.isFinite(strike.prevStrikeAt)
+                ? strike.prevStrikeAt
+                : -Infinity;
+              COUPLED_PAIRS.forEach((_, idx) => {
+                if (pairLocked[idx] && pairWinner[idx] === strike.finger && pairLockedAt[idx] === nowMs) {
+                  pairLocked[idx] = false;
+                  pairWinner[idx] = null;
+                }
+              });
+            }
+            continue;
+          }
+          const stringNumber = PLAY_STRING_MAP[strike.finger];
+          const stringIndex = stringNumber - 1;
+          if (nowMs < cooldownUntil[stringIndex]) continue;
+          cooldownUntil[stringIndex] = nowMs + SAME_FINGER_COOLDOWN_MS;
+          lastPluckAt = nowMs;
+          const motionLockBonus = Math.round(ARM_MOTION_LOCK_BONUS_MS * armMotion);
+          for (const other of FINGER_NAMES) {
+            if (other === strike.finger) continue;
+            const detOther = detectors[other];
+            const isCoupled = isCoupledPair(strike.finger, other);
+            const isThumbPinky =
+              (strike.finger === "thumb" && other === "pinky") ||
+              (strike.finger === "pinky" && other === "thumb");
+            const lockMs =
+              (isCoupled || isThumbPinky ? COUPLED_FINGER_LOCK_MS : OTHER_FINGER_LOCK_MS) + motionLockBonus;
+            neighborLockUntil[other] = Math.max(neighborLockUntil[other], nowMs + lockMs);
+            if (isCoupled || (detOther.excursion > detOther.threshold() * 0.25 && detOther.speed > 0)) {
+              detOther.disarm();
+            }
+          }
+          frame.plucks.push({
+            finger: strike.finger,
+            stringNumber,
+            stringIndex,
+            velocity: strike.velocity,
+            tip: viewPoints[FINGER_TIPS[strike.finger]],
+          });
+        }
+      } else if (role === "damp") {
+        sawDampFist ||= fist;
+      }
+
+      frame.hands.push(entry);
+    }
+
+    if (!sawPlayHand && playSeen) resetDetectors();
+    playSeen = sawPlayHand;
+
+    if (sawDampFist) {
+      fistFrames++;
+      openFrames = 0;
+      if (!fistOn && fistFrames >= 2) {
+        fistOn = true;
+        frame.dampStart = true;
+      }
+    } else {
+      openFrames++;
+      fistFrames = 0;
+      if (fistOn && openFrames >= 3) {
+        fistOn = false;
+      }
+    }
+
+    frame.damping = fistOn;
+    return frame;
+  }
+
+  setSensitivity(sensitivity);
+
+  return {
+    process,
+    setSensitivity,
+    setPlayingHand,
+    reset,
+    get sensitivity() { return detectors.index.sensitivity; },
+    get fingerGains() { return Object.fromEntries(FINGER_NAMES.map(f => [f, detectors[f].gain])); },
+    get fingerJitter() { return Object.fromEntries(FINGER_NAMES.map(f => [f, detectors[f].noise])); },
+    get palmTurnRate() { return Math.round(palmTurnRate * 10) / 10; },
+    get armMotion() { return Math.round(armMotion * 100) / 100; },
+    get fingerState() {
+      return Object.fromEntries(
+        FINGER_NAMES.map(f => {
+          const d = detectors[f];
+          return [
+            f,
+            {
+              excursion: Math.round(d.excursion * 10) / 10,
+              threshold: Math.round(d.threshold() * 10) / 10,
+              gain: Math.round(d.gain * 1000) / 1000,
+              noise: Math.round(d.noise * 100) / 100,
+            },
+          ];
+        }),
+      );
+    },
+    get playingHand() { return activeHand; },
+  };
+}
+
+async function loadHandModel() {
+  let vision;
+  let wasmBase;
+  let modelAssetPath;
+  try {
+    vision = await import("./mediapipe/vision_bundle.mjs");
+    wasmBase = new URL("./mediapipe/wasm", document.baseURI).href;
+    modelAssetPath = new URL("./mediapipe/hand_landmarker.task", document.baseURI).href;
+  } catch {
+    vision = await import(`${CDN_VISION_URL}/vision_bundle.mjs`);
+    wasmBase = `${CDN_VISION_URL}/wasm`;
+    modelAssetPath = CDN_HAND_MODEL;
+  }
+
+  const { FilesetResolver, HandLandmarker } = vision;
+  const files = await FilesetResolver.forVisionTasks(wasmBase);
+  const createWithDelegate = delegate =>
+    HandLandmarker.createFromOptions(files, {
+      baseOptions: { modelAssetPath, delegate },
+      runningMode: "VIDEO",
+      numHands: 2,
+      minHandDetectionConfidence: 0.5,
+      minHandPresenceConfidence: 0.5,
+      minTrackingConfidence: 0.5,
+    });
+
+  try {
+    return await createWithDelegate("GPU");
+  } catch {
+    return await createWithDelegate("CPU");
+  }
+}
+
+export async function listCameras() {
+  try {
+    const devices = await navigator.mediaDevices?.enumerateDevices?.();
+    return (devices ?? []).filter(device => device.kind === "videoinput");
+  } catch {
+    return [];
+  }
+}
+
+export async function countCameras() {
+  return (await listCameras()).length;
+}
+
+export function createCameraTracker({ video, onStatus } = {}) {
+  const processor = createHandProcessor({ playingHand: "Left", sensitivity: 0.1 });
+  let status = "off";
+  let error = null;
+  let stream = null;
+  let landmarker = null;
+  let facing = "user";
+  let deviceId = "";
+  let trackLabel = "";
+  let version = 0;
+  let lastVideoTime = -1;
+  let lastDetect = 0;
+  let lastTimestamp = 0;
+  let fps = 0;
+
+  function setStatus(next, cause = null) {
+    status = next;
+    error = cause;
+    onStatus?.(next, cause);
+  }
+
+  function setSettings(settings = {}) {
+    const nextHand = settings.playingHand ?? settings.hand;
+    if (typeof nextHand === "string" && /^(left|right)$/i.test(nextHand)) {
+      processor.setPlayingHand(nextHand);
+    }
+    if (Number.isFinite(settings.sensitivity)) {
+      processor.setSensitivity(settings.sensitivity);
+    }
+    if (settings.facing === "user" || settings.facing === "environment") {
+      facing = settings.facing;
+    }
+  }
+
+  function releaseStream() {
+    for (const track of stream?.getTracks() ?? []) track.stop();
+    stream = null;
+    if (video) video.srcObject = null;
+  }
+
+  function release() {
+    version++;
+    releaseStream();
+    landmarker?.close();
+    landmarker = null;
+    processor.reset();
+    deviceId = "";
+    trackLabel = "";
+    lastVideoTime = -1;
+    lastDetect = 0;
+    lastTimestamp = 0;
+    fps = 0;
+  }
+
+  async function requestStream(nextFacing, targetDeviceId = "") {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      throw new Error("Camera access requires HTTPS or localhost.");
+    }
+    if (targetDeviceId) {
+      try {
+        return await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: {
+            deviceId: { exact: targetDeviceId },
+            width: { ideal: 640 },
+            height: { ideal: 480 },
+            frameRate: { ideal: 60 },
+          },
+        });
+      } catch (err) {
+        if (err?.name !== "OverconstrainedError") throw err;
+        return navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: { deviceId: { exact: targetDeviceId } },
+        });
+      }
+    }
+    try {
+      return await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: {
+          width: { ideal: 640 },
+          height: { ideal: 480 },
+          frameRate: { ideal: 60 },
+          facingMode: nextFacing === "environment" ? { exact: "environment" } : "user",
+        },
+      });
+    } catch (err) {
+      if (err?.name !== "OverconstrainedError" || nextFacing !== "environment") throw err;
+      return navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: {
+          width: { ideal: 640 },
+          height: { ideal: 480 },
+          frameRate: { ideal: 60 },
+          facingMode: { ideal: "environment" },
+        },
+      });
+    }
+  }
+
+  async function attachStream(nextStream, nextFacing, attempt) {
+    stream = nextStream;
+    const activeTrack = nextStream.getVideoTracks()[0];
+    const trackSettings = activeTrack?.getSettings?.() ?? {};
+    deviceId = trackSettings.deviceId ?? "";
+    trackLabel = activeTrack?.label ?? "";
+    facing = trackSettings.facingMode === "environment"
+      ? "environment"
+      : trackSettings.facingMode === "user"
+        ? "user"
+        : nextFacing;
+    video.srcObject = nextStream;
+    video.muted = true;
+    video.playsInline = true;
+    await video.play();
+    if (attempt !== version) return false;
+    lastVideoTime = -1;
+    processor.reset();
+
+    for (const track of nextStream.getVideoTracks()) {
+      track.addEventListener(
+        "ended",
+        () => {
+          if (attempt !== version) return;
+          release();
+          setStatus("error", new Error("The camera disconnected."));
+        },
+        { once: true },
+      );
+    }
+    return true;
+  }
+
+  async function start(options = {}) {
+    const settings = typeof options === "string" ? { facing: options } : options;
+    release();
+    setSettings(settings);
+    const attempt = version;
+    setStatus("starting");
+
+    try {
+      const modelPromise = loadHandModel();
+      modelPromise.catch(() => {});
+      const requestedStream = await requestStream(facing);
+      if (attempt !== version) {
+        for (const track of requestedStream.getTracks()) track.stop();
+        return false;
+      }
+      if (!(await attachStream(requestedStream, facing, attempt))) return false;
+
+      const loaded = await modelPromise;
+      if (attempt !== version) {
+        loaded.close();
+        return false;
+      }
+      landmarker = loaded;
+      setStatus("running");
+      return true;
+    } catch (cause) {
+      if (attempt === version) {
+        release();
+        setStatus("error", cause);
+      }
+      return false;
+    }
+  }
+
+  async function restoreCamera(prevFacing, prevDeviceId, attempt, cause) {
+    try {
+      const fallbackStream = await requestStream(prevFacing, prevDeviceId);
+      if (attempt === version) await attachStream(fallbackStream, prevFacing, attempt);
+    } catch {
+      if (attempt === version) {
+        release();
+        setStatus("error", cause);
+      }
+    }
+  }
+
+  async function switchCamera(nextFacing) {
+    const normalized = nextFacing === "environment" ? "environment" : "user";
+    if (normalized === facing && status === "running") return true;
+    if (status !== "running") {
+      facing = normalized;
+      return true;
+    }
+    const previous = facing;
+    const previousDeviceId = deviceId;
+    const attempt = version;
+    releaseStream();
+    try {
+      let nextStream;
+      try {
+        nextStream = await requestStream(normalized);
+      } catch (err) {
+        const cameras = (await listCameras()).filter(c => c.deviceId);
+        const other = cameras.find(c => c.deviceId !== previousDeviceId);
+        if (!other) throw err;
+        nextStream = await requestStream(normalized, other.deviceId);
+      }
+      if (attempt !== version) {
+        for (const track of nextStream.getTracks()) track.stop();
+        return false;
+      }
+      await attachStream(nextStream, normalized, attempt);
+      return true;
+    } catch (cause) {
+      await restoreCamera(previous, previousDeviceId, attempt, cause);
+      return false;
+    }
+  }
+
+  async function cycleCamera() {
+    if (status !== "running") {
+      facing = facing === "environment" ? "user" : "environment";
+      return { ok: true, facing, label: "" };
+    }
+    const previous = facing;
+    const previousDeviceId = deviceId;
+    const previousLabel = trackLabel;
+    const attempt = version;
+    const cameras = (await listCameras()).filter(c => c.deviceId);
+    if (cameras.length >= 2) {
+      let idx = cameras.findIndex(c => c.deviceId === previousDeviceId);
+      if (idx < 0 && previousLabel) idx = cameras.findIndex(c => c.label === previousLabel);
+      const next = cameras[(idx >= 0 ? idx + 1 : 1) % cameras.length];
+      const guessedFacing = /back|rear|environment/i.test(next.label || "") ? "environment" : "user";
+      releaseStream();
+      try {
+        const nextStream = await requestStream(guessedFacing, next.deviceId);
+        if (attempt !== version) {
+          for (const track of nextStream.getTracks()) track.stop();
+          return { ok: false };
+        }
+        await attachStream(nextStream, guessedFacing, attempt);
+        return { ok: true, facing, label: next.label || trackLabel };
+      } catch (cause) {
+        await restoreCamera(previous, previousDeviceId, attempt, cause);
+        return { ok: false, error: cause };
+      }
+    }
+    const targetFacing = facing === "environment" ? "user" : "environment";
+    const ok = await switchCamera(targetFacing);
+    return { ok, facing, label: trackLabel };
+  }
+
+  function detectFrame(now = performance.now()) {
+    if (status !== "running" || !landmarker || !video || video.readyState < 2) return null;
+    if (video.currentTime === lastVideoTime) return null;
+    lastVideoTime = video.currentTime;
+
+    const timestamp = Math.max(now, lastTimestamp + 0.001);
+    lastTimestamp = timestamp;
+    let result;
+    try {
+      result = landmarker.detectForVideo(video, timestamp);
+    } catch (cause) {
+      release();
+      setStatus("error", cause);
+      return null;
+    }
+
+    if (lastDetect > 0) {
+      const instantFps = 1000 / Math.max(1, now - lastDetect);
+      fps = fps ? fps * 0.9 + instantFps * 0.1 : instantFps;
+    }
+    lastDetect = now;
+    const out = processor.process(result, now, facing === "user");
+    if (trace) {
+      trace.frames.push({
+        t: Math.round(now * 10) / 10,
+        mirrored: facing === "user",
+        palmTurnRate: processor.palmTurnRate,
+        armMotion: processor.armMotion,
+        plucks: out.plucks.map(p => ({
+          finger: p.finger,
+          stringNumber: p.stringNumber,
+          velocity: Math.round(p.velocity * 1000) / 1000,
+        })),
+        hands: (result.landmarks ?? []).map((points, i) => ({
+          side: (result.handedness ?? result.handednesses)?.[i]?.[0]?.categoryName ?? null,
+          image: points.map(p => [p.x, p.y, p.z ?? 0].map(v => Math.round(v * 1e5) / 1e5)),
+          world: (result.worldLandmarks?.[i] ?? []).map(p => [p.x, p.y, p.z ?? 0].map(v => Math.round(v * 1e6) / 1e6)),
+        })),
+      });
+      if (trace.frames.length >= 36000) stopTrace();
+    }
+    return out;
+  }
+
+  // Raw landmark capture for tuning the detector against real hands. From the browser
+  // console: begenaTrace.start(), pluck each finger a few times, then begenaTrace.stop()
+  // to download the frames as JSON.
+  let trace = null;
+  function startTrace() {
+    trace = {
+      startedAt: new Date().toISOString(),
+      userAgent: navigator.userAgent,
+      playingHand: processor.playingHand,
+      sensitivity: processor.sensitivity,
+      frames: [],
+    };
+    return "Tracing hand landmarks. Call begenaTrace.stop() to download.";
+  }
+  function stopTrace() {
+    if (!trace) return "No trace running.";
+    const data = {
+      ...trace,
+      playingHand: processor.playingHand,
+      sensitivity: processor.sensitivity,
+      gains: processor.fingerGains,
+      jitter: processor.fingerJitter,
+      fingerState: processor.fingerState,
+    };
+    trace = null;
+    const blob = new Blob([JSON.stringify(data)], { type: "application/json" });
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = `begena-hand-trace-${Date.now()}.json`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    return `Saved ${data.frames.length} frames.`;
+  }
+  if (typeof window !== "undefined") {
+    window.begenaTrace = {
+      start: startTrace,
+      stop: stopTrace,
+      get stats() {
+        return {
+          playingHand: processor.playingHand,
+          sensitivity: processor.sensitivity,
+          palmTurnRate: processor.palmTurnRate,
+          armMotion: processor.armMotion,
+          gains: processor.fingerGains,
+          jitter: processor.fingerJitter,
+          fingerState: processor.fingerState,
+        };
+      },
+    };
+  }
+
+  return {
+    start,
+    stop() {
+      release();
+      setStatus("off");
+    },
+    setSettings,
+    switchCamera,
+    cycleCamera,
+    detectFrame,
+    get status() { return status; },
+    get error() { return error; },
+    get running() { return status === "running"; },
+    get active() { return status === "running"; },
+    get facing() { return facing; },
+    get deviceId() { return deviceId; },
+    get mirrored() { return facing === "user"; },
+    get fps() { return fps; },
+  };
+}
+
+// ============================================================================
+// Audio / Video Stage Recorder
+// ============================================================================
+
+const RECORDING_TYPES = {
+  video: [
+    "video/mp4;codecs=avc1.42E01E,mp4a.40.2",
+    "video/mp4;codecs=avc1,mp4a.40.2",
+    "video/mp4;codecs=avc1.42E01E,opus",
+    "video/mp4;codecs=avc1,opus",
+    "video/mp4",
+    "video/webm;codecs=vp9,opus",
+    "video/webm;codecs=vp8,opus",
+    "video/webm",
+  ],
+  audio: [
+    "audio/mp4;codecs=mp4a.40.2",
+    "audio/mp4",
+    "audio/webm;codecs=opus",
+    "audio/webm",
+    "audio/ogg;codecs=opus",
+  ],
+};
+
+function fileExtension(type, kind) {
+  if (type.includes("mp4")) return kind === "audio" ? "m4a" : "mp4";
+  if (type.includes("ogg")) return "ogg";
+  return "webm";
+}
+
+export function createTakeRecorder({ drawFrame, getAudioStream, onTake, onStatus }) {
+  let capture = null;
+  let starting = false;
+  let take = null;
+
+  function discard() {
+    if (!take) return;
+    URL.revokeObjectURL(take.url);
+    take = null;
+    onTake?.(null);
+    onStatus?.("discarded");
+  }
+
+  function makeFile() {
+    return new File([take.blob], take.fileName, { type: take.mime });
+  }
+
+  function supports(kind) {
+    if (!RECORDING_TYPES[kind] || typeof MediaRecorder === "undefined") return false;
+    if (typeof MediaRecorder.isTypeSupported !== "function") return false;
+    if (!RECORDING_TYPES[kind].some(type => MediaRecorder.isTypeSupported(type))) return false;
+    return kind === "audio" || typeof HTMLCanvasElement.prototype.captureStream === "function";
+  }
+
+  async function start(kind) {
+    if (capture || starting) return false;
+    if (!supports(kind)) {
+      onStatus?.("error", new Error("This browser can't make this recording."));
+      return false;
+    }
+    starting = true;
+    const tracks = [];
+    let frame = 0;
+    let limit = 0;
+    const release = () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(limit);
+      for (const track of tracks) track.stop();
+    };
+
+    try {
+      const audioStream = await getAudioStream();
+      tracks.push(...audioStream.getAudioTracks().map(track => track.clone()));
+      if (!tracks.length) throw new Error("The instrument audio isn't available to record.");
+      if (kind === "video") {
+        const canvas = document.createElement("canvas");
+        canvas.width = 1280;
+        canvas.height = 720;
+        const context = canvas.getContext("2d", { alpha: false });
+        if (!context || !drawFrame) throw new Error("The instrument video isn't available to record.");
+        let lastDraw = -Infinity;
+        function paint(now = performance.now()) {
+          if (now - lastDraw >= 1000 / 30 - 2) {
+            lastDraw = now;
+            drawFrame(context, canvas.width, canvas.height);
+          }
+          frame = requestAnimationFrame(paint);
+        }
+        drawFrame(context, canvas.width, canvas.height);
+        frame = requestAnimationFrame(paint);
+        tracks.unshift(...canvas.captureStream(30).getVideoTracks());
+      }
+
+      const stream = new MediaStream(tracks);
+      const mime = RECORDING_TYPES[kind].find(type => MediaRecorder.isTypeSupported(type));
+      const recorder = new MediaRecorder(stream, {
+        ...(mime ? { mimeType: mime } : {}),
+        audioBitsPerSecond: 128000,
+        ...(kind === "video" ? { videoBitsPerSecond: 1200000 } : {}),
+      });
+      const chunks = [];
+      const startedAt = performance.now();
+      const date = new Date();
+      const run = { recorder, done: null, error: null };
+      run.done = new Promise(resolve => {
+        recorder.addEventListener("dataavailable", event => {
+          if (event.data.size) chunks.push(event.data);
+        });
+        recorder.addEventListener("error", event => {
+          run.error = event.error ?? new Error("Recording stopped unexpectedly.");
+        });
+        recorder.addEventListener(
+          "stop",
+          () => {
+            release();
+            if (capture === run) capture = null;
+            const type = recorder.mimeType || mime || chunks[0]?.type || "";
+            const blob = new Blob(chunks, { type });
+            if (run.error || !blob.size) {
+              onStatus?.("error", run.error ?? new Error("The recording contains no media."));
+              resolve(null);
+              return;
+            }
+
+            discard();
+            const stamp = date.toISOString().slice(0, 19).replace(/[:T]/g, "-");
+            take = {
+              blob,
+              url: URL.createObjectURL(blob),
+              kind,
+              mime: type,
+              durationMs: performance.now() - startedAt,
+              fileName: `begena-${stamp}.${fileExtension(type, kind)}`,
+            };
+            onTake?.(take);
+            onStatus?.("ready");
+            resolve(take);
+          },
+          { once: true },
+        );
+      });
+      recorder.start(1000);
+      capture = run;
+      limit = setTimeout(() => void stop(), 1200000);
+      onStatus?.("recording");
+      return true;
+    } catch (cause) {
+      release();
+      onStatus?.("error", cause);
+      return false;
+    } finally {
+      starting = false;
+    }
+  }
+
+  async function stop() {
+    if (!capture) return null;
+    const run = capture;
+    if (run.recorder.state !== "inactive") run.recorder.stop();
+    return run.done;
+  }
+
+  return {
+    start,
+    stop,
+    discard,
+    supports,
+    save() {
+      if (!take) return false;
+      const link = document.createElement("a");
+      link.href = take.url;
+      link.download = take.fileName;
+      link.click();
+      return true;
+    },
+    async share() {
+      if (!take || !navigator.share) return false;
+      try {
+        await navigator.share({ files: [makeFile()], title: "Begena recording" });
+        return true;
+      } catch (cause) {
+        if (cause.name !== "AbortError") onStatus?.("error", cause);
+        return false;
+      }
+    },
+    get recording() { return capture?.recorder.state === "recording"; },
+    get busy() { return starting || Boolean(capture); },
+    get take() { return take; },
+    get canShare() {
+      return Boolean(take && navigator.canShare?.({ files: [makeFile()] }));
+    },
+  };
+}

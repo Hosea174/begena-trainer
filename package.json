@@ -1,0 +1,29 @@
+{
+  "name": "begena-trainer",
+  "version": "1.0.0",
+  "description": "Bilingual (English / Amharic) browser instrument, webcam hand-tracking trainer, and mezmur library for the Ethiopian ten-string begena.",
+  "type": "module",
+  "license": "MIT",
+  "author": "Hosea174",
+  "homepage": "https://github.com/Hosea174/begena-trainer",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Hosea174/begena-trainer.git"
+  },
+  "keywords": [
+    "begena",
+    "ethiopia",
+    "ethiopian-music",
+    "mezmur",
+    "qenet",
+    "web-audio",
+    "mediapipe",
+    "hand-tracking",
+    "instrument",
+    "amharic"
+  ],
+  "scripts": {
+    "dev": "bun server.js",
+    "start": "bun server.js"
+  }
+}

@@ -1,0 +1,19 @@
+# Dependencies & logs
+node_modules/
+*.log
+
+# OS metadata
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Environment & editor settings
+.env
+.env.*
+.vscode/
+.idea/
+
+# Test & scratch artifacts
+.playwright/
+.playwright-mcp/
+begena-hand-trace-*.json
