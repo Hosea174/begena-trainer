@@ -658,7 +658,7 @@ engine.addEventListener("pluck", ({ detail }) => {
   if (!detail.sympathetic) {
     lastString = n;
     showReadout(n);
-    study.pluck(n);
+    if (detail.source !== "playback") study.pluck(n);
   }
 });
 

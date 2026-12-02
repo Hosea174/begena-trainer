@@ -230,8 +230,8 @@
               <svg class="icon-play" viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true">
                 <path d="M4.5 3.1a.6.6 0 0 1 .9-.52l7.6 4.9a.6.6 0 0 1 0 1.04l-7.6 4.9a.6.6 0 0 1-.9-.52V3.1Z" />
               </svg>
-              <svg class="icon-stop" viewBox="0 0 16 16" width="13" height="13" fill="currentColor" aria-hidden="true">
-                <rect x="3.5" y="3.5" width="9" height="9" rx="1.6" />
+              <svg class="icon-pause" viewBox="0 0 16 16" width="13" height="13" fill="currentColor" aria-hidden="true">
+                <path d="M3 2.5h3.5v11H3zm6.5 0H13v11H9.5z" />
               </svg>
             </button>
             <button
@@ -754,38 +754,6 @@
 
         <!-- Full-Stage Hand Tracking & Standing-Wave FX Overlay -->
         <canvas class="stage-fx-canvas" id="stage-fx-canvas" aria-hidden="true"></canvas>
-
-        <!-- Minimal Floating Camera Corner Controls (shown only while camera is active) -->
-        <div class="camera-controls" id="camera-controls" hidden>
-          <button
-            type="button"
-            class="btn btn-quiet btn-icon btn-xs"
-            id="camera-facing-quick-btn"
-            aria-label="Switch front or rear camera"
-            data-am-aria="የፊት ወይም የኋላ ካሜራ ቀይር"
-            title="Flip camera"
-            data-am-title="ካሜራ ቀይር"
-            hidden
-          >
-            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
-              <path d="M3.2 6.8A4.8 4.8 0 0 1 11.4 4.6L12.8 6M12.8 9.2A4.8 4.8 0 0 1 4.6 11.4L3.2 10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-              <path d="M10.5 6h2.3V3.7M5.5 10H3.2v2.3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
-            </svg>
-          </button>
-          <button
-            type="button"
-            class="btn btn-quiet btn-icon btn-xs"
-            id="camera-stop-btn"
-            aria-label="Stop camera"
-            data-am-aria="ካሜራ አቁም"
-            title="Stop camera"
-            data-am-title="ካሜራ አቁም"
-          >
-            <svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor" aria-hidden="true">
-              <rect x="3.5" y="3.5" width="9" height="9" rx="1.6" />
-            </svg>
-          </button>
-        </div>
 
         <!-- Subtle Inline Stage Footer Strip -->
         <footer class="stage-context" id="stage-context">

@@ -461,6 +461,7 @@ export class BegenaEngine extends EventTarget {
   #ampOut = new Float32Array(10);
   #fromBack = false;
   #timers = [];
+  #audioGeneration = 0;
   #recentPair = new Map();
 
   constructor(settings) {
@@ -893,7 +894,7 @@ export class BegenaEngine extends EventTarget {
     src.start(when);
   }
 
-  #sound(stringNumber, strength, delay = 0, sympathetic = false, sampleRank = 0) {
+  #sound(stringNumber, strength, delay = 0, sympathetic = false, sampleRank = 0, source = "input") {
     const context = this.#context;
     if (!context) return;
     const index = stringNumber - 1;
@@ -919,18 +920,18 @@ export class BegenaEngine extends EventTarget {
 
     if (delay > 0) {
       const timer = setTimeout(() => {
-        this.dispatchEvent(new CustomEvent("pluck", { detail: { stringNumber, strength, sympathetic } }));
+        this.dispatchEvent(new CustomEvent("pluck", { detail: { stringNumber, strength, sympathetic, source } }));
       }, delay * 1000);
       this.#timers.push(timer);
     } else {
-      this.dispatchEvent(new CustomEvent("pluck", { detail: { stringNumber, strength, sympathetic } }));
+      this.dispatchEvent(new CustomEvent("pluck", { detail: { stringNumber, strength, sympathetic, source } }));
     }
   }
 
-  #triggerImmediate(stringNumber, strength) {
+  #triggerImmediate(stringNumber, strength, source) {
     const now = performance.now();
     if (this.layout === "unison" && now < (this.#recentPair.get(stringNumber) ?? 0)) return false;
-    this.#sound(stringNumber, strength);
+    this.#sound(stringNumber, strength, 0, false, 0, source);
 
     if (this.layout === "unison") {
       const baseString = STRING_LABELS[stringNumber - 1];
@@ -945,25 +946,26 @@ export class BegenaEngine extends EventTarget {
         const companionOctave = unisonSource(companion)[1];
         const sampleRank = companionOctave === baseOctave ? ++sameOctaveRank : 0;
         this.#recentPair.set(companion.stringNumber, now + 120 * distance);
-        this.#sound(companion.stringNumber, strength * 0.9 ** distance, 0.008 * distance, true, sampleRank);
+        this.#sound(companion.stringNumber, strength * 0.9 ** distance, 0.008 * distance, true, sampleRank, source);
       }
     }
     return true;
   }
 
-  pluck(stringNumber, strength = 0.78) {
+  pluck(stringNumber, strength = 0.78, source = "input") {
     if (!this.active[stringNumber - 1] || !STRING_LABELS[stringNumber - 1]) return false;
     strength = clamp(strength, 0, 1, 0.78);
 
     if (this.#context?.state === "running" && (this.#worklet || this.#samples.length)) {
-      return this.#triggerImmediate(stringNumber, strength);
+      return this.#triggerImmediate(stringNumber, strength, source);
     }
 
     const requestedAt = performance.now();
+    const generation = this.#audioGeneration;
     this.unlock()
       .then(() => {
-        if (performance.now() - requestedAt < 1000) {
-          this.#triggerImmediate(stringNumber, strength);
+        if (generation === this.#audioGeneration && performance.now() - requestedAt < 1000) {
+          this.#triggerImmediate(stringNumber, strength, source);
         }
       })
       .catch(error => {
@@ -973,6 +975,7 @@ export class BegenaEngine extends EventTarget {
   }
 
   silence() {
+    this.#audioGeneration++;
     this.stopPlayback();
     this.#worklet?.port.postMessage({ type: "dampAll", tau: 0.08 });
     const now = this.#context?.currentTime;
@@ -988,27 +991,27 @@ export class BegenaEngine extends EventTarget {
     this.#timers = [];
   }
 
-  play(sequence, { onPluck, onFinish, tempo = 96 } = {}) {
+  play(sequence, { onPluck, onStep, onFinish, tempo = 96, initialDelay = 0 } = {}) {
     this.silence();
-    if (!sequence.length) {
-      onFinish?.();
-      return;
-    }
     this.unlock().catch(() => {});
     const beat = 60000 / clamp(tempo, 15, 360, 96);
-    let delay = 0;
-    for (const note of sequence) {
+    const startedAt = performance.now();
+    let delay = initialDelay;
+    for (const [index, note] of sequence.entries()) {
       const [stringNumber, beats = 1] = typeof note === "number"
         ? [note]
         : Array.isArray(note)
           ? note
           : [note.stringNumber, note.beats];
+      const duration = beat * clamp(beats, 0.125, 16, 1);
+      const nextAt = startedAt + delay + duration;
       this.#timers.push(
         setTimeout(() => {
-          if (stringNumber && this.pluck(stringNumber)) onPluck?.(stringNumber, note);
+          onStep?.(index, nextAt);
+          if (stringNumber && this.pluck(stringNumber, 0.78, "playback")) onPluck?.(stringNumber, note);
         }, delay),
       );
-      delay += beat * clamp(beats, 0.125, 16, 1);
+      delay += duration;
     }
     this.#timers.push(
       setTimeout(() => {

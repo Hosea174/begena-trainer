@@ -82,6 +82,17 @@ export function setupStudy({
   let forcedStrings = [];
   let demo = false;
   let demoPos = null;
+  let nextDemoStep = 0;
+  let nextDemoAt = 0;
+  let resumeDelay = null;
+
+  function resetDemo() {
+    demo = false;
+    demoPos = null;
+    nextDemoStep = 0;
+    nextDemoAt = 0;
+    resumeDelay = null;
+  }
   let formError = null;
   let wrongNode;
   let wrongTimer;
@@ -253,8 +264,7 @@ export function setupStudy({
     prior = null;
     switchedPreset = false;
     forcedStrings = [];
-    demo = false;
-    demoPos = null;
+    resetDemo();
     engine.silence();
     if (sound) {
       engine.restore(sound);
@@ -301,7 +311,9 @@ export function setupStudy({
 
     ribbon["lesson-title"].textContent = lessonTitle(item);
     ribbon["lesson-badge"].textContent = kindLabel(item);
-    const demoLabel = demo ? t("Stop demo", "ማሳያውን አቁም") : t("Play demo", "ማሳያ አጫውት");
+    const demoLabel = demo ? t("Pause demo", "ማሳያውን ለአፍታ አቁም")
+      : resumeDelay !== null ? t("Resume demo", "ማሳያውን ቀጥል")
+      : t("Play demo", "ማሳያ አጫውት");
     ribbon["lesson-demo-btn"].dataset.active = String(demo);
     ribbon["lesson-demo-btn"].setAttribute("aria-label", demoLabel);
     ribbon["lesson-demo-btn"].title = demoLabel;
@@ -456,8 +468,7 @@ export function setupStudy({
   function openReport(stopAudio = true) {
     if (!session || !reportDialog) return;
     if (stopAudio) engine.silence();
-    demo = false;
-    demoPos = null;
+    resetDemo();
     session.done = true;
     renderLesson();
 
@@ -548,17 +559,17 @@ export function setupStudy({
 
   function pluck(number) {
     if (demo || !session?.target) return;
+    if (resumeDelay !== null) resetDemo();
     const line = session.line;
     const round = session.round;
     const hit = session.pluck(number);
     if (hit) markHit(number);
     else markWrong(number);
-    renderLesson(hit ? "hit" : "wrong");
     if (hit && session.round > round) {
-      setTimeout(() => {
-        if (session && !session.done) openReport(false);
-      }, 180);
+      openReport(false);
+      return;
     }
+    renderLesson(hit ? "hit" : "wrong");
     if (line !== session.line || round !== session.round) {
       el("sr-announce").textContent = ribbon["lesson-progress"].textContent;
     }
@@ -567,8 +578,8 @@ export function setupStudy({
   function playDemo() {
     if (!session?.lesson.lines || session.done) return;
     if (demo) {
+      resumeDelay = Math.max(0, nextDemoAt - performance.now());
       demo = false;
-      demoPos = null;
       engine.silence();
       renderLesson();
       return;
@@ -591,30 +602,36 @@ export function setupStudy({
         sequence.push({ stringNumber: 0, beats: 0.75 });
       }
     }
-    const first = sequence.find(entry => entry.stringNumber);
-    demo = true;
-    demoPos = first ? { line: first.line, index: first.index, stringNumber: first.stringNumber } : null;
-    engine.play(sequence, {
+    const startStep = nextDemoStep;
+    const delay = resumeDelay ?? 0;
+    engine.play(sequence.slice(startStep), {
       tempo: item.tempo ?? 100,
+      initialDelay: delay,
+      onStep(index, nextAt) {
+        nextDemoStep = startStep + index + 1;
+        nextDemoAt = nextAt;
+      },
       onPluck(stringNumber, note) {
-        if (!demo) return;
         demoPos = { line: note.line, index: note.index, stringNumber };
         renderLesson();
       },
       onFinish() {
-        demo = false;
-        demoPos = null;
+        resetDemo();
         renderLesson();
       },
     });
+    // play() silences existing audio before scheduling the first beat.
+    demo = true;
+    resumeDelay = null;
+    nextDemoAt = performance.now() + delay;
+    demoPos ??= sequence.find(entry => entry.stringNumber);
     renderLesson();
   }
 
   function restart() {
     if (!session) return;
     if (reportDialog?.open) reportDialog.close();
-    demo = false;
-    demoPos = null;
+    resetDemo();
     engine.silence();
     session = newSession(session.lesson);
     renderLesson();
@@ -775,9 +792,8 @@ export function setupStudy({
     const lineIdx = Number(elSeek.dataset.seekLine);
     const noteIdx = Number(elSeek.dataset.seekIndex);
     if (!Number.isFinite(lineIdx) || !Number.isFinite(noteIdx)) return;
-    if (demo) {
-      demo = false;
-      demoPos = null;
+    if (demo || resumeDelay !== null) {
+      resetDemo();
       engine.silence();
     }
     if (session.seek(lineIdx, noteIdx)) {
@@ -795,8 +811,7 @@ export function setupStudy({
 
   engine.addEventListener("silence", () => {
     if (demo) {
-      demo = false;
-      demoPos = null;
+      resetDemo();
       renderLesson();
     }
   });

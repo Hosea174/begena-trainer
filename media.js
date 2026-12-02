@@ -26,8 +26,8 @@ const FINGER_CHAINS = {
   ring: [0, 13, 14, 15, 16],
   pinky: [0, 17, 18, 19, 20],
 };
-const FINGER_SCALES = { thumb: 0.45, index: 0.5, middle: 0.55, ring: 0.54, pinky: 0.44 };
-const SPEED_SCALES = { thumb: 0.35, index: 0.42, middle: 0.45, ring: 0.48, pinky: 0.38 };
+const FINGER_SCALES = { thumb: 0.45, index: 0.48, middle: 0.52, ring: 0.51, pinky: 0.44 };
+const SPEED_SCALES = { thumb: 0.35, index: 0.4, middle: 0.43, ring: 0.45, pinky: 0.38 };
 const COUPLED_PAIRS = [{ a: "ring", b: "pinky", bias: 1.04 }];
 const ADJACENT_FINGERS = {
   index: ["middle"],
@@ -40,6 +40,13 @@ const SAME_FINGER_COOLDOWN_MS = 85;
 const OTHER_FINGER_LOCK_MS = 180;
 const COUPLED_FINGER_LOCK_MS = 210;
 const ARM_MOTION_LOCK_BONUS_MS = 120;
+const REBOUND_FRACTION = 0.45;
+const REBOUND_FULL_MS = 260;
+const REBOUND_FADE_MS = 260;
+const COUPLED_REF_DEG = 18;
+const COUPLED_REF_SPEED = 120;
+const COUPLED_DEFER_MS = 50;
+const SYMPATHETIC_LEAD_RATIO = 1.3;
 
 function isCoupledPair(a, b) {
   return COUPLED_PAIRS.some(p => (p.a === a && p.b === b) || (p.b === a && p.a === b));
@@ -197,6 +204,8 @@ export class FingerDetector {
     this.peakSpeed = 0;
     this.strikePeak = 0;
     this.lastStrikeAt = -Infinity;
+    this.strikeBase = 0;
+    this.lastAmp = 0;
     this.armed = false;
     this.frames = 0;
     this.bout = null;
@@ -248,11 +257,13 @@ export class FingerDetector {
     this.armed = false;
     if (Number.isFinite(this.smoothed)) this.strikePeak = this.smoothed;
     this.lastStrikeAt = -Infinity;
+    this.lastAmp = 0;
   }
 
   markStruck(nowMs) {
     this.armed = false;
     this.strikePeak = Number.isFinite(this.smoothed) ? this.smoothed : 0;
+    this.strikeBase = this.baseline;
     this.lastStrikeAt = nowMs;
   }
 
@@ -278,6 +289,7 @@ export class FingerDetector {
     const motion = clamp(Number.isFinite(armMotion) ? armMotion : 0, 0, 1);
     const dt = clamp((nowMs - this.lastT) / 1000, 1 / 240, 0.25);
     this.lastT = nowMs;
+    const prevRaw = this.raw1;
     this.trackJitter(angleDeg);
     const prev = this.smoothed;
     this.smoothed = prev + 0.7 * (angleDeg - prev);
@@ -305,9 +317,21 @@ export class FingerDetector {
     this.excursion = excursion;
     const sinceStrike = nowMs - this.lastStrikeAt;
     const isRepeat = sinceStrike <= 750;
-    const activeThresh = isRepeat
+    let activeThresh = isRepeat
       ? Math.min(thresh, Math.max(10, this.noise * 3.5, thresh * 0.78))
       : thresh;
+    // A small bump right after a firm pluck is almost always the finger rebounding or the
+    // neighbours settling, not a new note. For a short window a repeat has to be a real fraction
+    // of the pluck it follows (capped so a deliberate re-pluck never needs much more than usual).
+    if (isRepeat && this.lastAmp > 0) {
+      const settle = clamp(1 - (sinceStrike - REBOUND_FULL_MS) / REBOUND_FADE_MS, 0, 1);
+      activeThresh = Math.max(activeThresh, Math.min(this.lastAmp * REBOUND_FRACTION * settle, thresh * 1.6));
+    }
+    const rawExcursion = angleDeg - this.baseline;
+    const prevRawExcursion = Number.isFinite(prevRaw) ? prevRaw - this.baseline : 0;
+    // A one-frame tracking glitch lifts the smoothed curl over the threshold for a frame. Real
+    // curls are already underway on the previous frame, unless the flick is huge.
+    const sustained = prevRawExcursion >= activeThresh * 0.25 || rawExcursion >= activeThresh * 2.2;
     const activeMinSpd = isRepeat ? minSpd * 0.78 : minSpd;
     this.progress = clamp(excursion / activeThresh, 0, 1);
     this.frames++;
@@ -317,9 +341,14 @@ export class FingerDetector {
       this.strikePeak = Math.max(this.strikePeak, this.smoothed);
       const rebound = this.strikePeak - this.smoothed;
       const fullOpen = this.smoothed - this.restBaseline < baseThresh * 0.5;
-      const partialRebound = rebound >= Math.max(9.5, baseThresh * 0.5) && speed <= 0;
+      const reboundNeed = Math.max(9.5, baseThresh * 0.5);
+      // Both of the last two raw frames must sit below the peak, otherwise a one-frame
+      // dropout in the tracking looks like a release followed by a fresh curl.
+      const reboundRaw = this.strikePeak - Math.max(angleDeg, Number.isFinite(prevRaw) ? prevRaw : angleDeg);
+      const partialRebound = rebound >= reboundNeed && reboundRaw >= reboundNeed * 0.8 && speed <= 0;
       if (fullOpen || partialRebound) {
         this.armed = true;
+        this.lastAmp = Math.max(0, this.strikePeak - this.strikeBase);
         if (!fullOpen) {
           this.baseline = this.smoothed;
           this.excursion = 0;
@@ -336,10 +365,12 @@ export class FingerDetector {
       sinceStrike >= FingerDetector.MIN_REPEAT_MS &&
       excursion >= activeThresh &&
       this.peakSpeed >= activeMinSpd &&
-      speed > 0
+      speed > 0 &&
+      sustained
     ) {
       this.armed = false;
       this.strikePeak = this.smoothed;
+      this.strikeBase = this.baseline;
       this.lastStrikeAt = nowMs;
       if (this.bout) this.bout.fired = true;
       return { velocity: this.velocityFor(this.peakSpeed), speed: this.peakSpeed };
@@ -532,8 +563,17 @@ export function createHandProcessor({ playingHand = "Left", sensitivity = 0.1 } 
         pairDefer[idx] = 0;
         return;
       }
-      const scoreA = detA.excursion / detA.threshold() + (detA.peakSpeed / detA.minSpeed()) * 0.35;
-      const scoreB = (detB.excursion / detB.threshold() + (detB.peakSpeed / detB.minSpeed()) * 0.35) * bias;
+      // Normalising by each finger's own threshold alone favours the pinky (smaller threshold)
+      // even when the ring finger clearly leads and drags it along. Blend in the raw curl so
+      // the finger that actually moved further wins.
+      const lead = (det, gainBias) => {
+        const blend = (norm, raw) => Math.pow(Math.max(0, norm), 0.35) * Math.pow(Math.max(0, raw), 0.65);
+        const exc = blend(det.excursion / det.threshold(), det.excursion / COUPLED_REF_DEG);
+        const spd = blend(det.peakSpeed / det.minSpeed(), det.peakSpeed / COUPLED_REF_SPEED);
+        return (exc + spd * 0.35) * gainBias;
+      };
+      const scoreA = lead(detA, 1);
+      const scoreB = lead(detB, bias);
       if (matched.length === 1 && matched[0].finger === b) {
         if (
           detA.speed < -40 &&
@@ -546,8 +586,14 @@ export function createHandProcessor({ playingHand = "Left", sensitivity = 0.1 } 
           pairDefer[idx] = 0;
           return;
         }
-        if (detA.speed > detA.minSpeed() * 0.55 && scoreA > scoreB * 0.92 && pairDefer[idx] < 2) {
-          pairDefer[idx]++;
+        // Hold the pinky back briefly while the ring finger is visibly leading. Measured in
+        // time rather than frames so a 60 fps camera gets the same grace as a 30 fps one.
+        if (
+          detA.speed > detA.minSpeed() * 0.55 &&
+          scoreA > scoreB * 0.92 &&
+          (!pairDefer[idx] || nowMs - pairDefer[idx] <= COUPLED_DEFER_MS)
+        ) {
+          pairDefer[idx] = pairDefer[idx] || nowMs || 1;
           detB.armed = true;
           detB.lastStrikeAt = -Infinity;
           list = list.filter(item => !matched.includes(item));
@@ -689,11 +735,38 @@ export function createHandProcessor({ playingHand = "Left", sensitivity = 0.1 } 
           const coGroups =
             coCrossed.length - (coCrossed.includes("ring") && coCrossed.includes("pinky") ? 1 : 0);
           if (coGroups >= 3) {
-            for (const f of coCrossed) detectors[f].disarm();
-            for (const f of FINGER_NAMES) {
-              neighborLockUntil[f] = Math.max(neighborLockUntil[f], nowMs + OTHER_FINGER_LOCK_MS);
+            // Three or more fingers crossing together is usually a whole-hand movement. But a
+            // finger that clearly leads while its neighbours sympathetically follow is still a
+            // pluck, so let an unmistakable leader through and silence only the followers.
+            const dom = f => {
+              const d = detectors[f];
+              return (d.excursion / d.threshold()) * 1.4 + (d.peakSpeed / d.minSpeed()) * 0.6;
+            };
+            const pairBest = f =>
+              (f === "ring" || f === "pinky") && coCrossed.includes("ring") && coCrossed.includes("pinky")
+                ? Math.max(dom("ring"), dom("pinky"))
+                : dom(f);
+            const ranked = coCrossed
+              .filter(f => !(f === "pinky" && coCrossed.includes("ring")))
+              .sort((x, y) => pairBest(y) - pairBest(x));
+            const leader = ranked[0];
+            const leaderGroup = f => f === leader || isCoupledPair(f, leader);
+            const leads =
+              leader !== "thumb" &&
+              pairBest(leader) >= pairBest(ranked[1]) * SYMPATHETIC_LEAD_RATIO &&
+              candidates.some(c => leaderGroup(c.finger));
+            if (leads) {
+              for (const f of coCrossed) if (!leaderGroup(f)) detectors[f].disarm();
+              for (let i = candidates.length - 1; i >= 0; i--) {
+                if (!leaderGroup(candidates[i].finger)) candidates.splice(i, 1);
+              }
+            } else {
+              for (const f of coCrossed) detectors[f].disarm();
+              for (const f of FINGER_NAMES) {
+                neighborLockUntil[f] = Math.max(neighborLockUntil[f], nowMs + OTHER_FINGER_LOCK_MS);
+              }
+              candidates.length = 0;
             }
-            candidates.length = 0;
           }
         }
 
@@ -931,7 +1004,6 @@ export function createCameraTracker({ video, onStatus } = {}) {
   let landmarker = null;
   let facing = "user";
   let deviceId = "";
-  let trackLabel = "";
   let version = 0;
   let lastVideoTime = -1;
   let lastDetect = 0;
@@ -970,7 +1042,6 @@ export function createCameraTracker({ video, onStatus } = {}) {
     landmarker = null;
     processor.reset();
     deviceId = "";
-    trackLabel = "";
     lastVideoTime = -1;
     lastDetect = 0;
     lastTimestamp = 0;
@@ -1029,7 +1100,6 @@ export function createCameraTracker({ video, onStatus } = {}) {
     const activeTrack = nextStream.getVideoTracks()[0];
     const trackSettings = activeTrack?.getSettings?.() ?? {};
     deviceId = trackSettings.deviceId ?? "";
-    trackLabel = activeTrack?.label ?? "";
     facing = trackSettings.facingMode === "environment"
       ? "environment"
       : trackSettings.facingMode === "user"
@@ -1136,40 +1206,6 @@ export function createCameraTracker({ video, onStatus } = {}) {
     }
   }
 
-  async function cycleCamera() {
-    if (status !== "running") {
-      facing = facing === "environment" ? "user" : "environment";
-      return { ok: true, facing, label: "" };
-    }
-    const previous = facing;
-    const previousDeviceId = deviceId;
-    const previousLabel = trackLabel;
-    const attempt = version;
-    const cameras = (await listCameras()).filter(c => c.deviceId);
-    if (cameras.length >= 2) {
-      let idx = cameras.findIndex(c => c.deviceId === previousDeviceId);
-      if (idx < 0 && previousLabel) idx = cameras.findIndex(c => c.label === previousLabel);
-      const next = cameras[(idx >= 0 ? idx + 1 : 1) % cameras.length];
-      const guessedFacing = /back|rear|environment/i.test(next.label || "") ? "environment" : "user";
-      releaseStream();
-      try {
-        const nextStream = await requestStream(guessedFacing, next.deviceId);
-        if (attempt !== version) {
-          for (const track of nextStream.getTracks()) track.stop();
-          return { ok: false };
-        }
-        await attachStream(nextStream, guessedFacing, attempt);
-        return { ok: true, facing, label: next.label || trackLabel };
-      } catch (cause) {
-        await restoreCamera(previous, previousDeviceId, attempt, cause);
-        return { ok: false, error: cause };
-      }
-    }
-    const targetFacing = facing === "environment" ? "user" : "environment";
-    const ok = await switchCamera(targetFacing);
-    return { ok, facing, label: trackLabel };
-  }
-
   function detectFrame(now = performance.now()) {
     if (status !== "running" || !landmarker || !video || video.readyState < 2) return null;
     if (video.currentTime === lastVideoTime) return null;
@@ -1273,7 +1309,6 @@ export function createCameraTracker({ video, onStatus } = {}) {
     },
     setSettings,
     switchCamera,
-    cycleCamera,
     detectFrame,
     get status() { return status; },
     get error() { return error; },

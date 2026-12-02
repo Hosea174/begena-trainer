@@ -335,7 +335,7 @@ export function createStageRenderer({ stage, bgCanvas, fxCanvas, stringsContaine
     }
   }
 
-  function drawHand(hand, video, activeStrings, isDark) {
+  function drawHand(hand, video, activeStrings, isDark, targetString) {
     const { width, height } = metrics;
     const pts = hand.points.map(pt => videoToStage(pt, video, width, height));
     if (pts.length < 21) return;
@@ -392,6 +392,16 @@ export function createStageRenderer({ stage, bgCanvas, fxCanvas, stringsContaine
         fxCtx.stroke();
 
         fxCtx.shadowBlur = 0;
+        if (stringIdx + 1 === targetString) {
+          fxCtx.beginPath();
+          fxCtx.arc(tip.x, tip.y, badgeRadius + 4, 0, Math.PI * 2);
+          fxCtx.strokeStyle = "#181818";
+          fxCtx.lineWidth = 4;
+          fxCtx.stroke();
+          fxCtx.strokeStyle = "#fff";
+          fxCtx.lineWidth = 2;
+          fxCtx.stroke();
+        }
         fxCtx.fillStyle = "#09090b";
         fxCtx.font = "800 15px 'Inter', system-ui, sans-serif";
         fxCtx.textAlign = "center";
@@ -484,7 +494,7 @@ export function createStageRenderer({ stage, bgCanvas, fxCanvas, stringsContaine
     }
 
     drawRestMarks(time);
-    for (const hand of hands) drawHand(hand, video, engine.active, isDark);
+    for (const hand of hands) drawHand(hand, video, engine.active, isDark, targetString);
     if (damping) drawDampingBadge(dampingLabel, isDark);
   }
 

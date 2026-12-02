@@ -228,9 +228,6 @@ export function setupMedia({
     [
       "camera-toggle-btn",
       "camera-toggle-label",
-      "camera-controls",
-      "camera-stop-btn",
-      "camera-facing-quick-btn",
       "camera-facing-field",
       "camera-video",
       "record-wrap",
@@ -272,7 +269,6 @@ export function setupMedia({
   let storageError = false;
   let latestHands = [];
   let latestDamping = false;
-  let multiCamera = false;
 
   const tr = (en, am) =>
     (typeof lang === "function" ? lang() : document.documentElement.lang) === "am" ? am : en;
@@ -340,9 +336,8 @@ export function setupMedia({
 
   async function refreshCameraAvailability() {
     const coarse = window.matchMedia?.("(pointer: coarse)").matches ?? false;
-    multiCamera = coarse || (await countCameras()) >= 2;
+    const multiCamera = coarse || (await countCameras()) >= 2;
     if (ui["camera-facing-field"]) ui["camera-facing-field"].hidden = !multiCamera;
-    if (ui["camera-facing-quick-btn"]) ui["camera-facing-quick-btn"].hidden = !multiCamera;
   }
 
   navigator.mediaDevices?.addEventListener?.("devicechange", () => void refreshCameraAvailability());
@@ -361,7 +356,6 @@ export function setupMedia({
     const active = camera.running;
     const waiting = camera.status === "starting";
     if (stage) stage.dataset.camera = active ? "running" : waiting ? "starting" : "off";
-    if (ui["camera-controls"]) ui["camera-controls"].hidden = !active;
     ui["camera-toggle-btn"].setAttribute("aria-pressed", String(active || waiting));
     const btnTitle = active
       ? tr("Stop camera", "ካሜራ አቁም")
@@ -415,19 +409,6 @@ export function setupMedia({
     }
     refreshCamera();
     onCameraChange(camera.status, camera.error);
-  }
-
-  async function flipCamera() {
-    const res = await camera.cycleCamera();
-    if (res.ok) {
-      settings.facing = camera.facing;
-      persist();
-      refreshCamera();
-      onCameraChange(camera.status, camera.error);
-      notify(res.label ? tr(`Camera: ${res.label}`, `ካሜራ፦ ${res.label}`) : tr("Switched camera.", "ካሜራ ተቀይሯል።"));
-    } else {
-      notify(tr("Could not switch to another camera.", "ወደ ሌላ ካሜራ መቀየር አልተቻለም።"));
-    }
   }
 
   function stepCamera(now) {
@@ -608,13 +589,6 @@ export function setupMedia({
   ui["camera-toggle-btn"].addEventListener("click", () => {
     if (camera.running || camera.status === "starting") stopCamera();
     else void startCamera();
-  });
-  ui["camera-stop-btn"]?.addEventListener("click", () => {
-    stopCamera();
-    ui["camera-toggle-btn"].focus();
-  });
-  ui["camera-facing-quick-btn"]?.addEventListener("click", () => {
-    void flipCamera();
   });
 
   const choices = [ui["record-audio-btn"], ui["record-video-btn"]];
