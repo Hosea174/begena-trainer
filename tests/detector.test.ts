@@ -1,12 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { FingerDetector } from "../media.js";
-import { simulate } from "./hand-sim.js";
+import { FingerDetector } from "../src/media.ts";
+import { simulate } from "./hand-sim.ts";
 
 const SEEDS = 12;
 const FPS = [30, 60];
 
 // Runs `events` over several noise seeds and camera rates and returns the pluck sequences.
-function sequences(events, { rates = FPS, ...opts } = {}, seeds = SEEDS) {
+type SimulationOptions = NonNullable<Parameters<typeof simulate>[1]> & { rates?: number[] };
+function sequences(events, { rates = FPS, ...opts }: SimulationOptions = {}, seeds = SEEDS) {
   const out = [];
   for (const fps of rates) {
     for (let seed = 1; seed <= seeds; seed++) {
@@ -16,7 +17,7 @@ function sequences(events, { rates = FPS, ...opts } = {}, seeds = SEEDS) {
   return out;
 }
 
-function expectAll(events, expected, opts) {
+function expectAll(events, expected, opts?: SimulationOptions) {
   for (const { fps, seed, got } of sequences(events, opts)) {
     expect({ fps, seed, got }).toEqual({ fps, seed, got: expected });
   }

@@ -1,6 +1,8 @@
-import { countCameras, createCameraTracker, createTakeRecorder, FINGER_COLORS } from "./media.js";
+import { countCameras, createCameraTracker, createTakeRecorder, FINGER_COLORS, type CameraPluck, type RecordedTake } from "./media.ts";
 
-const element = id => document.getElementById(id);
+const element = (id: string) => document.getElementById(id);
+
+type StoredTake = Omit<RecordedTake, "url"> & { id: number };
 
 const timeLabel = milliseconds => {
   const seconds = Math.max(0, Math.floor(milliseconds / 1000));
@@ -8,7 +10,7 @@ const timeLabel = milliseconds => {
 };
 
 function openLibrary() {
-  return new Promise((resolve, reject) => {
+  return new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open("begena-takes", 1);
     request.onupgradeneeded = () => request.result.createObjectStore("takes", { keyPath: "id" });
     request.onsuccess = () => resolve(request.result);
@@ -16,8 +18,8 @@ function openLibrary() {
   });
 }
 
-function readLibrary(database) {
-  return new Promise((resolve, reject) => {
+function readLibrary(database: IDBDatabase) {
+  return new Promise<StoredTake[]>((resolve, reject) => {
     const request = database.transaction("takes").objectStore("takes").getAll();
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
@@ -35,7 +37,7 @@ function changeLibrary(database, method, ...args) {
 
 function createStagePainter({ stage, bgCanvas, fxCanvas }) {
   const body = element("begena-body-svg");
-  const strings = [...document.querySelectorAll("#begena-strings .string-target")].map(target => ({
+  const strings = [...document.querySelectorAll<HTMLElement>("#begena-strings .string-target")].map(target => ({
     target,
     wire: target.querySelector(".string-wire"),
     peg: target.querySelector(".string-peg"),
@@ -123,7 +125,7 @@ function createStagePainter({ stage, bgCanvas, fxCanvas }) {
     const bodyH = bodyRect.height * contain;
     if (bodyImage) ctx.drawImage(bodyImage, bodyX, bodyY, bodyW, bodyH);
 
-    const mapRect = node => {
+    const mapRect = (node: Element): [number, number, number, number] => {
       const r = node.getBoundingClientRect();
       return [
         ox + (r.left - stageRect.left) * contain,
@@ -219,9 +221,9 @@ export function setupMedia({
   stage,
   bgCanvas,
   fxCanvas,
-  onCameraChange = () => {},
-  onCameraPluck = () => {},
-  notify = () => {},
+  onCameraChange = (_status: string, _error?: unknown) => {},
+  onCameraPluck = (_pluck: CameraPluck, _now: number) => {},
+  notify = (_message: string) => {},
   persist = () => {},
 }) {
   const ui = Object.fromEntries(
@@ -255,16 +257,16 @@ export function setupMedia({
     ].map(id => [id, element(id)]),
   );
 
-  const video = ui["camera-video"];
+  const video = ui["camera-video"] as HTMLVideoElement;
   const menu = ui["record-menu"];
-  const recordButton = ui["record-btn"];
-  const dialog = ui["recordings-dialog"];
-  const recordings = new Map();
+  const recordButton = ui["record-btn"] as HTMLButtonElement;
+  const dialog = ui["recordings-dialog"] as HTMLDialogElement;
+  const recordings = new Map<number, StoredTake>();
   let selected = null;
   let currentUrl = null;
   let latestId = null;
   let startTime = 0;
-  let timer = 0;
+  let timer: ReturnType<typeof setInterval>;
   let recordState = "idle";
   let storageError = false;
   let latestHands = [];
@@ -296,7 +298,7 @@ export function setupMedia({
             NotFoundError: tr("No camera was found.", "ካሜራ አልተገኘም።"),
             NotReadableError: tr("The camera is in use by another app.", "ካሜራውን ሌላ መተግበሪያ እየተጠቀመበት ነው።"),
             OverconstrainedError: tr("The selected camera is unavailable.", "የተመረጠው ካሜራ አይገኝም።"),
-          }[error?.name] ?? tr("The camera or hand tracking could not start.", "ካሜራው ወይም የእጅ መከታተያው አልጀመረም።");
+          }[(error as DOMException)?.name] ?? tr("The camera or hand tracking could not start.", "ካሜራው ወይም የእጅ መከታተያው አልጀመረም።");
         notify(message);
       }
     },
@@ -371,7 +373,7 @@ export function setupMedia({
           ? tr("Starting…", "በመጀመር…")
           : tr("Camera", "ካሜራ");
     }
-    for (const option of document.querySelectorAll("[data-camera]")) {
+    for (const option of document.querySelectorAll<HTMLElement>("[data-camera]")) {
       const checked = option.dataset.camera === settings.facing;
       option.setAttribute("aria-checked", String(checked));
       option.tabIndex = checked ? 0 : -1;
@@ -438,7 +440,7 @@ export function setupMedia({
   function showMenu(open, focus = true) {
     menu.hidden = !open;
     recordButton.setAttribute("aria-expanded", String(open));
-    if (open && focus) menu.querySelector("button:not(:disabled)")?.focus();
+    if (open && focus) menu.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
   }
 
   function refreshTimer() {
@@ -527,7 +529,7 @@ export function setupMedia({
     currentUrl = URL.createObjectURL(entry.blob);
     player.controls = true;
     player.preload = "metadata";
-    player.playsInline = true;
+    if (player instanceof HTMLVideoElement) player.playsInline = true;
     player.src = currentUrl;
     mediaNode.append(player);
     refreshTakeText();
@@ -591,20 +593,20 @@ export function setupMedia({
     else void startCamera();
   });
 
-  const choices = [ui["record-audio-btn"], ui["record-video-btn"]];
+  const choices = [ui["record-audio-btn"], ui["record-video-btn"]] as HTMLButtonElement[];
   for (const choice of choices) {
     choice.disabled = !recorder.supports(choice.dataset.recordMode);
-    choice.addEventListener("click", () => void startRecording(choice.dataset.recordMode));
+    choice.addEventListener("click", () => void startRecording(choice.dataset.recordMode as RecordedTake["kind"]));
   }
   recordButton.addEventListener("click", () => {
     if (recordState === "recording") void stopRecording();
     else showMenu(menu.hidden);
   });
   document.addEventListener("pointerdown", event => {
-    if (!menu.hidden && !ui["record-wrap"].contains(event.target)) showMenu(false);
+    if (!menu.hidden && !ui["record-wrap"].contains(event.target as Node)) showMenu(false);
   });
   ui["record-wrap"].addEventListener("focusout", event => {
-    if (event.relatedTarget && !ui["record-wrap"].contains(event.relatedTarget)) showMenu(false);
+    if (event.relatedTarget && !ui["record-wrap"].contains(event.relatedTarget as Node)) showMenu(false);
   });
   ui["record-wrap"].addEventListener("keydown", event => {
     if (event.key === "Escape" && !menu.hidden) {
@@ -613,9 +615,9 @@ export function setupMedia({
       recordButton.focus();
     } else if (recordState === "idle" && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
       event.preventDefault();
-      const options = [...menu.querySelectorAll("button:not(:disabled)")];
+      const options = [...menu.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
       if (menu.hidden) showMenu(true, false);
-      const index = options.indexOf(document.activeElement);
+      const index = options.findIndex(option => option === document.activeElement);
       const offset = event.key === "ArrowDown" ? 1 : -1;
       options[(index < 0 ? (offset === 1 ? 0 : options.length - 1) : (index + offset + options.length) % options.length)].focus();
     }
@@ -626,7 +628,7 @@ export function setupMedia({
   });
   ui["recordings-close-btn"].addEventListener("click", () => dialog.close());
   dialog.addEventListener("close", () => {
-    ui["take-media"].querySelector("audio, video")?.pause();
+    ui["take-media"].querySelector<HTMLMediaElement>("audio, video")?.pause();
     recordButton.focus();
   });
   ui["take-save-btn"].addEventListener("click", () => {

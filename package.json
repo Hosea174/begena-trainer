@@ -23,7 +23,16 @@
     "amharic"
   ],
   "scripts": {
-    "dev": "bun server.js",
-    "start": "bun server.js"
+    "dev": "bun --bun vite",
+    "start": "bun --bun vite",
+    "build": "bun run typecheck && bun --bun vite build",
+    "preview": "bun --bun vite preview",
+    "typecheck": "bun --bun tsc --noEmit",
+    "test": "bun test"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1"
   }
 }

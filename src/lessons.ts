@@ -1,5 +1,5 @@
-import { PLAY_STRINGS } from "./engine.js";
-import { createScore, noteError, parseNotation } from "./notes.js";
+import { PLAY_STRINGS } from "./engine.ts";
+import { createScore, noteError, parseNotation, type Notation } from "./notes.ts";
 
 export { parseNotation };
 
@@ -19,7 +19,30 @@ const cadenceLevels = [
   ["Closing cadence", "መዝጊያ ሐረግ", "423 154 312 222"],
 ];
 
-function buildExercise({ id, title, geez, preset, tempo, video, videoAm, by, items }) {
+type LessonInfo = {
+  id?: string;
+  title: string;
+  geez?: string;
+  preset?: string;
+  tempo?: number;
+  video?: string;
+  videoAm?: string;
+  by?: string;
+  start?: number;
+  levels?: string[];
+  levelsAm?: string[];
+  levelStarts?: number[];
+};
+
+export type Lesson = LessonInfo & {
+  kind: string;
+  lines: Notation;
+  lyrics?: string[][];
+  lineLyrics?: string[];
+  mode?: string;
+};
+
+function buildExercise({ id, title, geez, preset, tempo, video, videoAm, by, items }: LessonInfo & { items: string[][] }): Lesson {
   const levelStarts = [];
   const rawLines = [];
   for (const [, , notation] of items) {
@@ -45,7 +68,7 @@ function buildExercise({ id, title, geez, preset, tempo, video, videoAm, by, ite
   };
 }
 
-function buildScore({ id, title, geez, preset, tempo, video, videoAm, start, by, levels, levelsAm, levelStarts, entries }) {
+function buildScore({ id, title, geez, preset, tempo, video, videoAm, start, by, levels, levelsAm, levelStarts, entries }: LessonInfo & { entries: [notation: string, syllables: string[]][] }): Lesson {
   const lines = parseNotation(entries.map(([notation]) => notation).join("\n"));
   const lyrics = entries.map(([, syls]) => syls);
   return {
@@ -87,7 +110,7 @@ const HODE_R = "42 131 42 131";
 const HODE_A = "4245 313 15423 312";
 const HODE_B = "4245 313 15442 222";
 
-export const lessons = [
+export const lessons: Lesson[] = [
   buildExercise({
     id: "temesgen-finger-training",
     title: "Finger Training",
@@ -568,12 +591,12 @@ export function removeLesson(id) {
   writeRecords(customRecords().filter(item => item.id !== id));
 }
 
-export function stringFor(lesson, note) {
+export function stringFor(lesson: Lesson, note: number | "-"): number | null {
   if (note == null || note === "-") return null;
   return lesson.mode === "string" ? note : PLAY_STRINGS[note - 1];
 }
 
-export function newSession(lesson) {
+export function newSession(lesson: Lesson) {
   const noteLines = lesson.lines?.map(line => line.flat().filter(note => note !== "-")) ?? [];
   let startedAt = 0;
   const stats = new Map();

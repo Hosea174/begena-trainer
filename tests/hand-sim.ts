@@ -1,6 +1,6 @@
 // Synthetic hand-landmark simulator for exercising the camera pluck detector without a camera.
 // Each finger is driven by a total curl angle (degrees) that fingerCurlDeg() reads back.
-import { createHandProcessor, FINGER_NAMES } from "../media.js";
+import { createHandProcessor, FINGER_NAMES } from "../src/media.ts";
 
 export function mulberry32(seed) {
   let a = seed >>> 0;
@@ -80,8 +80,8 @@ export function simulate(events, {
   sympathy = 0,
   coupling = 0,
   restCurl = { thumb: 8, index: 6, middle: 8, ring: 10, pinky: 12 },
-  sensitivity,
-  hand,
+  sensitivity = undefined as number | undefined,
+  hand = undefined as ReturnType<typeof createHandProcessor> | undefined,
   armDrift = 0,
   spike = 0,
   spikeMag = 14,

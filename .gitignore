@@ -18,3 +18,4 @@ Desktop.ini
 .playwright-mcp/
 begena-hand-trace-*.json
 .wrangler/
+dist/

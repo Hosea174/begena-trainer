@@ -7,15 +7,15 @@ import {
   REST_STRINGS,
   getKeyboardMap,
   noteName,
-} from "./engine.js";
-import { setupStudy } from "./study.js";
-import { setupMedia } from "./takes-ui.js";
-import { setupTour } from "./tour.js";
-import { createStageRenderer } from "./stage-fx.js";
-import { FINGER_COLORS } from "./media.js";
+} from "./engine.ts";
+import { setupStudy } from "./study.ts";
+import { setupMedia } from "./takes-ui.ts";
+import { setupTour } from "./tour.ts";
+import { createStageRenderer } from "./stage-fx.ts";
+import { FINGER_COLORS } from "./media.ts";
 
-const $ = id => document.getElementById(id);
-const all = selector => [...document.querySelectorAll(selector)];
+const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+const all = <T extends HTMLElement = HTMLElement>(selector: string) => [...document.querySelectorAll<T>(selector)];
 const on = (id, fn) => $(id)?.addEventListener("click", fn);
 const text = (id, value) => {
   const node = $(id);
@@ -35,7 +35,19 @@ const LEGACY_SKIN_MAP = {
 };
 const VALID_SKINS = ["wanza", "weyra", "debr", "brana", "meskel"];
 
-let saved = {};
+type Preferences = {
+  skin: string;
+  theme: string;
+  lang: string;
+  hand: string;
+  facing: string;
+  sensitivity: number;
+  keyOrder: string;
+  flip: boolean;
+  tray: boolean;
+};
+
+let saved: { settings?: Partial<Preferences>; sound?: ReturnType<BegenaEngine["snapshot"]> } = {};
 try {
   saved = JSON.parse(localStorage.getItem("begena.preferences") || "{}") || {};
 } catch {}
@@ -145,14 +157,14 @@ function statusString(now) {
 }
 
 function modal(id) {
-  $(id)?.showModal();
+  $<HTMLDialogElement>(id)?.showModal();
 }
 
 for (const id of ["settings", "about"]) {
-  on(id + "-close-btn", () => $(id + "-dialog")?.close());
+  on(id + "-close-btn", () => $<HTMLDialogElement>(id + "-dialog")?.close());
 }
 
-for (const dialog of all("dialog")) {
+for (const dialog of all<HTMLDialogElement>("dialog")) {
   dialog.addEventListener("click", event => {
     if (event.target !== dialog) return;
     const rect = dialog.getBoundingClientRect();
@@ -182,7 +194,7 @@ $("settings-dialog")?.addEventListener("close", () => {
   $("settings-btn")?.setAttribute("aria-expanded", "false");
 });
 on("open-about-btn", () => modal("about-dialog"));
-on("about-done-btn", () => $("about-dialog")?.close());
+on("about-done-btn", () => $<HTMLDialogElement>("about-dialog")?.close());
 
 const translations = all("[data-am],[data-am-aria],[data-am-title],[data-am-placeholder]").map(node => ({
   node,
@@ -354,7 +366,7 @@ function refresh() {
     radios("button[data-" + attr + "]", key, val);
   }
 
-  const samplesBtn = document.querySelector('button[data-sound-source="samples"]');
+  const samplesBtn = document.querySelector<HTMLButtonElement>('button[data-sound-source="samples"]');
   if (samplesBtn) samplesBtn.disabled = !engine.hasRecordings;
 
   const usingSamples = engine.playsRecordings;
@@ -374,15 +386,15 @@ function refresh() {
   });
 
   $("string-tuning-tray").hidden = !settings.tray;
-  $("show-strings-toggle").checked = settings.tray;
+  $<HTMLInputElement>("show-strings-toggle").checked = settings.tray;
   $("tune-tray-btn").setAttribute("aria-expanded", String(settings.tray));
-  $("flip-begena-toggle").checked = settings.flip;
+  $<HTMLInputElement>("flip-begena-toggle").checked = settings.flip;
 
   const root = noteName(engine.rootMidi);
   text("active-root-label", root);
   text("root-note", root);
   text("root-hz", (440 * 2 ** ((engine.rootMidi - 69) / 12)).toFixed(1) + " Hz");
-  $("root-pitch").value = engine.rootMidi;
+  $<HTMLInputElement>("root-pitch").value = String(engine.rootMidi);
 
   for (const [key, value] of Object.entries({
     buzz: engine.buzz,
@@ -390,8 +402,8 @@ function refresh() {
     rattle: engine.rattle,
     sensitivity: settings.sensitivity,
   })) {
-    const range = $(key + "-range");
-    if (range) range.value = Math.round(value * 100);
+    const range = $<HTMLInputElement>(key + "-range");
+    if (range) range.value = String(Math.round(value * 100));
     text(key + "-value", key === "rattle" ? rattleLabel(value) : Math.round(value * 100) + "%");
   }
 
@@ -405,7 +417,7 @@ function refresh() {
     const note = noteName(engine.midi(n));
     const hz = engine.frequency(n).toFixed(1) + " Hz";
     const tune = engine.tunes[n - 1];
-    const field = name => document.querySelector("[data-" + name + '="' + n + '"]');
+    const field = <T extends HTMLElement = HTMLElement>(name: string) => document.querySelector<T>("[data-" + name + '="' + n + '"]');
     field("string-note").textContent = note;
     field("string-key").textContent = keys[n];
     btn.dataset.key = keys[n];
@@ -414,8 +426,8 @@ function refresh() {
     field("tune-note").textContent = note;
     field("tune-hz").textContent = hz;
     field("tune-semi").textContent = tune.semitones > 0 ? `+${tune.semitones}` : String(tune.semitones);
-    field("tune-cents").value = tune.cents;
-    field("tune-active").checked = engine.active[n - 1];
+    field<HTMLInputElement>("tune-cents").value = String(tune.cents);
+    field<HTMLInputElement>("tune-active").checked = engine.active[n - 1];
     field("tune-string").dataset.active = String(engine.active[n - 1]);
     btn.setAttribute(
       "aria-label",
@@ -440,7 +452,7 @@ function refresh() {
 
   const atDefault = isSoundAtDefault();
   if (resetUndoSnapshot && !atDefault) resetUndoSnapshot = null;
-  const resetBtn = $("reset-settings-btn");
+  const resetBtn = $<HTMLButtonElement>("reset-settings-btn");
   if (resetBtn) {
     resetBtn.textContent = resetUndoSnapshot
       ? t("Undo", "ቀልብስ")
@@ -461,24 +473,24 @@ function apply(fn) {
 }
 
 $("qenet-presets")?.addEventListener("click", event => {
-  const btn = event.target.closest("[data-qenet]");
+  const btn = (event.target as Element).closest<HTMLButtonElement>("[data-qenet]");
   if (!btn || btn.dataset.qenet === engine.presetId) return;
   pendingPreset = btn.dataset.qenet;
   if (study.active?.preset) modal("qenet-lock-dialog");
   else apply(() => engine.setPreset(pendingPreset));
 });
 
-on("qenet-lock-stay-btn", () => $("qenet-lock-dialog")?.close());
+on("qenet-lock-stay-btn", () => $<HTMLDialogElement>("qenet-lock-dialog")?.close());
 on("qenet-lock-change-btn", () => {
-  $("qenet-lock-dialog")?.close();
+  $<HTMLDialogElement>("qenet-lock-dialog")?.close();
   study.close();
   apply(() => engine.setPreset(pendingPreset));
 });
 
 for (const group of all('[role="radiogroup"]')) {
   group.addEventListener("keydown", event => {
-    const buttons = [...group.querySelectorAll('button[role="radio"]')];
-    const i = buttons.indexOf(event.target);
+    const buttons = [...group.querySelectorAll<HTMLButtonElement>('button[role="radio"]')];
+    const i = buttons.findIndex(button => button === event.target);
     if (i < 0 || !["ArrowRight", "ArrowLeft", "ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
     event.preventDefault();
     let next = i + (["ArrowLeft", "ArrowUp"].includes(event.key) ? -1 : 1);
@@ -490,7 +502,7 @@ for (const group of all('[role="radiogroup"]')) {
   });
 }
 
-for (const btn of all("button[data-sound-source]")) {
+for (const btn of all<HTMLButtonElement>("button[data-sound-source]")) {
   btn.onclick = () => {
     if (btn.disabled) return;
     apply(() => engine.setSoundSource(btn.dataset.soundSource));
@@ -526,7 +538,7 @@ for (const [id, key] of [
     el.oninput = event =>
       apply(() =>
         engine.configure({
-          [key]: Number(event.target.value) / (key === "rootMidi" ? 1 : 100),
+          [key]: Number((event.target as HTMLInputElement).value) / (key === "rootMidi" ? 1 : 100),
         }),
       );
   }
@@ -534,7 +546,7 @@ for (const [id, key] of [
 
 $("sensitivity-range").oninput = event =>
   apply(() => {
-    settings.sensitivity = Number(event.target.value) / 100;
+    settings.sensitivity = Number((event.target as HTMLInputElement).value) / 100;
     media.updateCamera();
   });
 
@@ -558,17 +570,17 @@ function tray(show) {
 }
 on("tune-tray-btn", () => tray(!settings.tray));
 on("close-tune-tray-btn", () => tray(false));
-$("show-strings-toggle").onchange = event => tray(event.target.checked);
+$("show-strings-toggle").onchange = event => tray((event.target as HTMLInputElement).checked);
 $("flip-begena-toggle").onchange = event =>
   apply(() => {
-    settings.flip = event.target.checked;
+    settings.flip = (event.target as HTMLInputElement).checked;
   });
 
-for (const input of all("[data-tune-active]")) {
+for (const input of all<HTMLInputElement>("[data-tune-active]")) {
   input.onchange = () =>
     apply(() => engine.setEnabled(Number(input.dataset.tuneActive), input.checked));
 }
-for (const input of all("[data-tune-cents]")) {
+for (const input of all<HTMLInputElement>("[data-tune-cents]")) {
   input.oninput = () =>
     apply(() => engine.tune(Number(input.dataset.tuneCents), { cents: Number(input.value) }));
   input.ondblclick = () =>
@@ -638,7 +650,8 @@ on("learn-btn", () => study.openLibrary());
 on("import-notes-btn", () => study.openImport());
 
 const flash = new Map();
-engine.addEventListener("pluck", ({ detail }) => {
+engine.addEventListener("pluck", (event: CustomEvent<{ stringNumber: number; sympathetic: boolean; source: string }>) => {
+  const { detail } = event;
   const n = detail.stringNumber;
   const btn = $("string-" + n);
   stageFx?.markPlucked(n);
@@ -671,7 +684,8 @@ engine.addEventListener("samplesloaded", () => {
   refresh();
 });
 
-engine.addEventListener("audioerror", ({ detail }) => {
+engine.addEventListener("audioerror", (event: CustomEvent<Error>) => {
+  const { detail } = event;
   notify(t(`Audio could not start: ${detail?.message ?? detail}`, "ድምፅ መጀመር አልተቻለም።"));
 });
 

@@ -1,6 +1,6 @@
 export function setupTour({ lang }) {
-  const el = (id) => document.getElementById(id);
-  const dialog = el("tour-dialog"),
+  const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+  const dialog = el<HTMLDialogElement>("tour-dialog"),
     card = el("tour-card"),
     spot = el("tour-spotlight");
   const steps = [
@@ -79,14 +79,14 @@ export function setupTour({ lang }) {
     el("tour-step-count").textContent = i + 1 + " / " + steps.length;
     el("tour-title").textContent = step[am ? 2 : 1];
     el("tour-text").textContent = step[am ? 4 : 3];
-    el("tour-back-btn").disabled = i === 0;
+    el<HTMLButtonElement>("tour-back-btn").disabled = i === 0;
     el("tour-next-btn").textContent =
       i === steps.length - 1 ? (am ? "ጨርስ" : "Finish") : am ? "ቀጣይ" : "Next";
     position();
   }
   for (const id of ["tour-btn", "about-tour-btn", "start-tour-btn"])
     el(id).onclick = () => {
-      for (const d of document.querySelectorAll("dialog[open]")) d.close();
+      for (const d of document.querySelectorAll<HTMLDialogElement>("dialog[open]")) d.close();
       i = 0;
       dialog.showModal();
       show();
@@ -98,7 +98,7 @@ export function setupTour({ lang }) {
       show();
     }
   };
-  el("tour-back-btn").onclick = () => {
+  el<HTMLButtonElement>("tour-back-btn").onclick = () => {
     if (i > 0) i--;
     show();
   };

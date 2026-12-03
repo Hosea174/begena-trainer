@@ -1,6 +1,6 @@
-import { getKeyboardMap, noteName, PRESETS, STRING_LABELS } from "./engine.js";
-import { customLessons, lessons, newSession, removeLesson, saveLesson, stringFor } from "./lessons.js";
-import { createScore, errorText, MAX_SCORE_SIZE, noteError, parseNotation, readNotesFile } from "./notes.js";
+import { getKeyboardMap, noteName, PRESETS, STRING_LABELS } from "./engine.ts";
+import { customLessons, lessons, newSession, removeLesson, saveLesson, stringFor, type Lesson } from "./lessons.ts";
+import { createScore, errorText, MAX_SCORE_SIZE, noteError, parseNotation, readNotesFile } from "./notes.ts";
 
 export function elt(tag, text, className) {
   const node = document.createElement(tag);
@@ -203,8 +203,8 @@ export function setupStudy({
     notes["imported-songs-empty"].hidden = !!saved.length;
   }
 
-  function closeDialogs(except) {
-    for (const dialog of document.querySelectorAll("dialog[open]")) {
+  function closeDialogs(except?: HTMLDialogElement) {
+    for (const dialog of document.querySelectorAll<HTMLDialogElement>("dialog[open]")) {
       if (dialog !== except) dialog.close();
     }
   }
@@ -273,7 +273,7 @@ export function setupStudy({
     renderLesson();
   }
 
-  function start(item) {
+  function start(item: Lesson) {
     closeDialogs();
     close();
     session = newSession(item);

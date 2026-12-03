@@ -34,7 +34,7 @@ const REST_TUNING = {
   pinky: ["pinky", -12],
 };
 
-function preset(id, name, geez, offsets, aka) {
+function preset(id: string, name: string, geez: string, offsets: number[], aka?: string) {
   return {
     id,
     name,
@@ -445,7 +445,38 @@ function makeRoomImpulse(context) {
 // Begena Audio Engine
 // ============================================================================
 
+type StringTune = { semitones: number; cents: number };
+type SoundSettings = {
+  presetId: string;
+  layout: string;
+  soundSource: string;
+  rootMidi: number;
+  buzz: number;
+  rattle: number;
+  volume: number;
+  tunes: StringTune[];
+  active: boolean[];
+};
+
+type PlaybackNote = { stringNumber: number; beats?: number; line?: number; index?: number };
+type PlaybackOptions<T> = {
+  onPluck?: (stringNumber: number, note: T) => void;
+  onStep?: (index: number, nextAt: number) => void;
+  onFinish?: () => void;
+  tempo?: number;
+  initialDelay?: number;
+};
+
 export class BegenaEngine extends EventTarget {
+  declare presetId: string;
+  declare layout: string;
+  declare soundSource: string;
+  declare rootMidi: number;
+  declare buzz: number;
+  declare rattle: number;
+  declare volume: number;
+  declare tunes: StringTune[];
+  declare active: boolean[];
   #context = null;
   #worklet = null;
   #voices = [];
@@ -464,7 +495,7 @@ export class BegenaEngine extends EventTarget {
   #audioGeneration = 0;
   #recentPair = new Map();
 
-  constructor(settings) {
+  constructor(settings?: Partial<SoundSettings>) {
     super();
     this.restore(settings);
     void this.loadSamples();
@@ -485,7 +516,7 @@ export class BegenaEngine extends EventTarget {
     };
   }
 
-  restore(settings = {}) {
+  restore(settings: Partial<SoundSettings> = {}) {
     settings ??= {};
     this.silence();
     this.presetId = PRESETS.find(({ id }) => id === settings.presetId)?.id ?? PRESETS[0].id;
@@ -540,7 +571,7 @@ export class BegenaEngine extends EventTarget {
     });
   }
 
-  configure({ rootMidi, buzz, rattle, volume, soundSource } = {}) {
+  configure({ rootMidi, buzz, rattle, volume, soundSource }: Partial<SoundSettings> = {}) {
     const prevRoot = this.rootMidi;
     const prevBuzz = this.buzz;
     const prevRattle = this.rattle;
@@ -563,7 +594,7 @@ export class BegenaEngine extends EventTarget {
     }
   }
 
-  tune(stringNumber, { semitones, cents } = {}) {
+  tune(stringNumber: number, { semitones, cents }: Partial<StringTune> = {}) {
     const tune = this.tunes[stringNumber - 1];
     if (!tune) return;
     tune.semitones = Math.round(clamp(semitones, -12, 12, tune.semitones));
@@ -668,7 +699,7 @@ export class BegenaEngine extends EventTarget {
 
   async unlock() {
     if (!this.#startPromise) {
-      const audioSession = navigator.audioSession;
+      const audioSession = (navigator as Navigator & { audioSession?: { type: string } }).audioSession;
       if (audioSession) {
         try {
           audioSession.type = "playback";
@@ -686,7 +717,7 @@ export class BegenaEngine extends EventTarget {
     this.resume();
     await this.#startPromise;
     if (this.#context && this.#context.state !== "running") {
-      await new Promise(resolve => {
+      await new Promise<void>(resolve => {
         const onState = () => {
           if (!this.#context || this.#context.state === "running" || this.#context.state === "closed") {
             this.#context?.removeEventListener("statechange", onState);
@@ -991,7 +1022,7 @@ export class BegenaEngine extends EventTarget {
     this.#timers = [];
   }
 
-  play(sequence, { onPluck, onStep, onFinish, tempo = 96, initialDelay = 0 } = {}) {
+  play<T extends PlaybackNote | number | [number, number?]>(sequence: T[], { onPluck, onStep, onFinish, tempo = 96, initialDelay = 0 }: PlaybackOptions<T> = {}) {
     this.silence();
     this.unlock().catch(() => {});
     const beat = 60000 / clamp(tempo, 15, 360, 96);
@@ -1022,15 +1053,22 @@ export class BegenaEngine extends EventTarget {
   }
 }
 
+type InstrumentInputOptions = {
+  getStringAt?: (event: PointerEvent | { clientX: number; clientY: number }) => number;
+  getCrossedStrings?: (from: PointerEvent, to: PointerEvent) => number[];
+  keyOrder?: () => string;
+  isBlocked?: () => boolean;
+};
+
 export function bindInstrument(
-  surface,
-  engine,
+  surface: HTMLElement,
+  engine: BegenaEngine,
   {
-    getStringAt = event => Number(document.elementFromPoint(event.clientX, event.clientY)?.closest("[data-string]")?.dataset.string),
+    getStringAt = event => Number(document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>("[data-string]")?.dataset.string),
     getCrossedStrings,
     keyOrder = () => "pinky-first",
     isBlocked = () => Boolean(document.querySelector("dialog[open]")),
-  } = {},
+  }: InstrumentInputOptions = {},
 ) {
   const pointers = new Map();
   const controller = new AbortController();
@@ -1051,7 +1089,7 @@ export function bindInstrument(
     "keydown",
     event => {
       if (isBlocked() || event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey || event.isComposing) return;
-      if (event.target?.closest?.("input:not([type=range]):not([type=checkbox]), textarea, select, [contenteditable]:not([contenteditable='false'])")) return;
+      if ((event.target as Element)?.closest?.("input:not([type=range]):not([type=checkbox]), textarea, select, [contenteditable]:not([contenteditable='false'])")) return;
       const numberCode = /^(?:Digit|Numpad)([1-5])$/.exec(event.code);
       const letterCode = /^Key([QWERT])$/.exec(event.code);
       const key = numberCode?.[1] ?? letterCode?.[1].toLowerCase() ?? event.key.toLowerCase();
@@ -1061,7 +1099,7 @@ export function bindInstrument(
         if (!event.repeat && allowInput(stringNumber, performance.now())) {
           engine.pluck(stringNumber, event.shiftKey ? 1 : 0.75);
         }
-      } else if (event.code === "Space" && !event.target?.closest?.("button, a, [role='button'], summary")) {
+      } else if (event.code === "Space" && !(event.target as Element)?.closest?.("button, a, [role='button'], summary")) {
         event.preventDefault();
         engine.silence();
       }
@@ -1121,13 +1159,13 @@ export function bindInstrument(
   );
 
   for (const eventName of ["pointerup", "pointercancel", "lostpointercapture"]) {
-    surface.addEventListener(eventName, event => pointers.delete(event.pointerId), { signal });
+    surface.addEventListener(eventName, event => pointers.delete((event as PointerEvent).pointerId), { signal });
   }
 
   surface.addEventListener(
     "click",
     event => {
-      const stringNumber = Number(event.target.closest?.("[data-string]")?.dataset.string);
+      const stringNumber = Number((event.target as Element).closest?.<HTMLElement>("[data-string]")?.dataset.string);
       if (!isBlocked() && event.detail === 0 && stringNumber) engine.pluck(stringNumber, 0.75);
     },
     { signal },

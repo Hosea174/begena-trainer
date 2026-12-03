@@ -1,4 +1,26 @@
-export const FINGER_NAMES = ["thumb", "index", "middle", "ring", "pinky"];
+export const FINGER_NAMES = ["thumb", "index", "middle", "ring", "pinky"] as const;
+export type Finger = typeof FINGER_NAMES[number];
+type Landmark = { x: number; y: number; z?: number };
+type TrackedHand = {
+  side: string;
+  role: "play" | "damp";
+  points: Landmark[];
+  fist: boolean;
+  progress?: Partial<Record<Finger, number>>;
+};
+export type CameraPluck = {
+  finger: Finger;
+  stringNumber: number;
+  stringIndex: number;
+  velocity: number;
+  tip: Landmark;
+};
+
+declare global {
+  interface Window {
+    begenaTrace?: { start(): string; stop(): string; readonly stats: unknown };
+  }
+}
 export const FINGER_TIPS = { thumb: 4, index: 8, middle: 12, ring: 16, pinky: 20 };
 export const FINGER_NUMBERS = { thumb: 1, index: 2, middle: 3, ring: 4, pinky: 5 };
 export const FINGER_COLORS = {
@@ -28,7 +50,7 @@ const FINGER_CHAINS = {
 };
 const FINGER_SCALES = { thumb: 0.45, index: 0.48, middle: 0.52, ring: 0.51, pinky: 0.44 };
 const SPEED_SCALES = { thumb: 0.35, index: 0.4, middle: 0.43, ring: 0.45, pinky: 0.38 };
-const COUPLED_PAIRS = [{ a: "ring", b: "pinky", bias: 1.04 }];
+const COUPLED_PAIRS = [{ a: "ring", b: "pinky", bias: 1.04 }] as const;
 const ADJACENT_FINGERS = {
   index: ["middle"],
   middle: ["index", "ring"],
@@ -164,7 +186,40 @@ export function isFist(landmarks) {
   return folded >= 3;
 }
 
+type CurlBout = {
+  peak: number;
+  peakSpeed: number;
+  fired: boolean;
+  neighborNorm: number;
+  startedAt: number;
+  frames: number;
+};
+
 export class FingerDetector {
+  declare scale: number;
+  declare speedScale: number;
+  declare sensitivity: number;
+  declare gain: number;
+  declare noise: number;
+  declare smoothed: number;
+  declare baseline: number;
+  declare restBaseline: number;
+  declare lastT: number;
+  declare progress: number;
+  declare speed: number;
+  declare excursion: number;
+  declare peakSpeed: number;
+  declare strikePeak: number;
+  declare lastStrikeAt: number;
+  declare strikeBase: number;
+  declare lastAmp: number;
+  declare armed: boolean;
+  declare frames: number;
+  declare bout: CurlBout | null;
+  declare finishedBout: CurlBout | null;
+  declare raw1: number;
+  declare raw2: number;
+
   static BASELINE_DRIFT_DEG_PER_S = 30;
   static BASELINE_DROP_DEG_PER_S = 120;
   static SPEED_RANGE_DEG_PER_S = 900;
@@ -676,7 +731,12 @@ export function createHandProcessor({ playingHand = "Left", sensitivity = 0.1 } 
       weaker.side = weaker.side === "Left" ? "Right" : "Left";
     }
 
-    const frame = { hands: [], plucks: [], dampStart: false, damping: fistOn };
+    const frame = {
+      hands: [] as TrackedHand[],
+      plucks: [] as CameraPluck[],
+      dampStart: false,
+      damping: fistOn,
+    };
     let sawPlayHand = false;
     let sawDampFist = false;
 
@@ -685,7 +745,7 @@ export function createHandProcessor({ playingHand = "Left", sensitivity = 0.1 } 
       const viewPoints = hand.landmarks.map(pt => ({ x: mirrored ? 1 - pt.x : pt.x, y: pt.y, z: pt.z ?? 0 }));
       const role = hand.side === activeHand ? "play" : "damp";
       const fist = isFist(metricPoints);
-      const entry = { side: hand.side, role, points: viewPoints, fist };
+      const entry: TrackedHand = { side: hand.side, role, points: viewPoints, fist };
 
       if (role === "play" && !sawPlayHand) {
         sawPlayHand = true;
@@ -1000,11 +1060,12 @@ async function loadHandModel() {
   let wasmBase;
   let modelAssetPath;
   try {
-    vision = await import("./mediapipe/vision_bundle.mjs");
+    const moduleUrl = new URL("./mediapipe/vision_bundle.mjs", document.baseURI).href;
+    vision = await import(/* @vite-ignore */ moduleUrl);
     wasmBase = new URL("./mediapipe/wasm", document.baseURI).href;
     modelAssetPath = new URL("./mediapipe/hand_landmarker.task", document.baseURI).href;
   } catch {
-    vision = await import(`${CDN_VISION_URL}/vision_bundle.mjs`);
+    vision = await import(/* @vite-ignore */ `${CDN_VISION_URL}/vision_bundle.mjs`);
     wasmBase = `${CDN_VISION_URL}/wasm`;
     modelAssetPath = CDN_HAND_MODEL;
   }
@@ -1041,7 +1102,10 @@ export async function countCameras() {
   return (await listCameras()).length;
 }
 
-export function createCameraTracker({ video, onStatus } = {}) {
+export function createCameraTracker({ video, onStatus }: {
+  video?: HTMLVideoElement;
+  onStatus?: (status: string, error?: unknown) => void;
+} = {}) {
   const processor = createHandProcessor({ playingHand: "Left", sensitivity: 0.1 });
   let status = "off";
   let error = null;
@@ -1061,7 +1125,7 @@ export function createCameraTracker({ video, onStatus } = {}) {
     onStatus?.(next, cause);
   }
 
-  function setSettings(settings = {}) {
+  function setSettings(settings: { playingHand?: string; hand?: string; sensitivity?: number; facing?: string } = {}) {
     const nextHand = settings.playingHand ?? settings.hand;
     if (typeof nextHand === "string" && /^(left|right)$/i.test(nextHand)) {
       processor.setPlayingHand(nextHand);
@@ -1396,10 +1460,24 @@ function fileExtension(type, kind) {
   return "webm";
 }
 
-export function createTakeRecorder({ drawFrame, getAudioStream, onTake, onStatus }) {
+export type RecordedTake = {
+  blob: Blob;
+  url: string;
+  kind: "audio" | "video";
+  mime: string;
+  durationMs: number;
+  fileName: string;
+};
+
+export function createTakeRecorder({ drawFrame, getAudioStream, onTake, onStatus }: {
+  drawFrame: (context: CanvasRenderingContext2D, width: number, height: number) => void;
+  getAudioStream: () => Promise<MediaStream>;
+  onTake?: (take: RecordedTake | null) => void;
+  onStatus?: (status: string, error?: Error) => void;
+}) {
   let capture = null;
   let starting = false;
-  let take = null;
+  let take: RecordedTake | null = null;
 
   function discard() {
     if (!take) return;
@@ -1420,7 +1498,7 @@ export function createTakeRecorder({ drawFrame, getAudioStream, onTake, onStatus
     return kind === "audio" || typeof HTMLCanvasElement.prototype.captureStream === "function";
   }
 
-  async function start(kind) {
+  async function start(kind: RecordedTake["kind"]) {
     if (capture || starting) return false;
     if (!supports(kind)) {
       onStatus?.("error", new Error("This browser can't make this recording."));
@@ -1429,7 +1507,7 @@ export function createTakeRecorder({ drawFrame, getAudioStream, onTake, onStatus
     starting = true;
     const tracks = [];
     let frame = 0;
-    let limit = 0;
+    let limit: ReturnType<typeof setTimeout>;
     const release = () => {
       cancelAnimationFrame(frame);
       clearTimeout(limit);
@@ -1475,7 +1553,7 @@ export function createTakeRecorder({ drawFrame, getAudioStream, onTake, onStatus
           if (event.data.size) chunks.push(event.data);
         });
         recorder.addEventListener("error", event => {
-          run.error = event.error ?? new Error("Recording stopped unexpectedly.");
+          run.error = (event as Event & { error?: DOMException }).error ?? new Error("Recording stopped unexpectedly.");
         });
         recorder.addEventListener(
           "stop",

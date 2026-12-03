@@ -2615,7 +2615,7 @@ body { font-family: var(--font-sans); }
   justify-content: center;
 }
 
-@font-face { font-family: "Inter"; font-style: normal; font-weight: 100 900; font-display: swap; src: url("./fonts/inter-latin.woff2") format("woff2"); }
+@font-face { font-family: "Inter"; font-style: normal; font-weight: 100 900; font-display: swap; src: url("/fonts/inter-latin.woff2") format("woff2"); }
 
 .lesson-phrase { flex-wrap: wrap; max-width: 100%; justify-content: center; row-gap: 6px; }
 .string-target[data-role="rest"] .string-note-label { opacity: .35; }

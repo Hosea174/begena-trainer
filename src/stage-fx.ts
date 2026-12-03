@@ -1,5 +1,5 @@
-import { PLAY_STRINGS } from "./engine.js";
-import { FINGER_COLORS, FINGER_NAMES, FINGER_NUMBERS, FINGER_TIPS, HAND_CONNECTIONS } from "./media.js";
+import { PLAY_STRINGS } from "./engine.ts";
+import { FINGER_COLORS, FINGER_NAMES, FINGER_NUMBERS, FINGER_TIPS, HAND_CONNECTIONS } from "./media.ts";
 
 const FINGER_TO_STRING_INDEX = {
   thumb: 0,

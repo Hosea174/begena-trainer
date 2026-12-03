@@ -1,6 +1,6 @@
 # Begena Trainer · በገና መለማመጃ
 
-A zero-build, bilingual (**English / አማርኛ**) browser instrument, webcam hand-tracking trainer, and guided *mezmur* library for the Ethiopian ten-string **begena** (*በገና*).
+A bilingual (**English / አማርኛ**) browser instrument, webcam hand-tracking trainer, and guided *mezmur* library for the Ethiopian ten-string **begena** (*በገና*).
 
 ---
 
@@ -10,7 +10,7 @@ A zero-build, bilingual (**English / አማርኛ**) browser instrument, webcam 
   - **Recorded Samples**: 17 studio-recorded string samples (`A1`–`C♯3`) with cut-off detection, attack normalization, smooth tail tapering, and RMS-matched overlap-add extension.
   - **Physical Web Audio Synth**: Toggleable Karplus-Strong `AudioWorklet` synthesizer featuring adjustable leather-pad **enzira** buzz and rattle parameters plus room convolution.
 - **On-Device Webcam Hand Tracking**
-  - Powered by MediaPipe Hand Landmarker (bundled locally in `mediapipe/` for offline use, with CDN fallback).
+  - Powered by MediaPipe Hand Landmarker (bundled locally in `public/mediapipe/`, with CDN fallback).
   - Supports **Left** or **Right** playing hand, front/back camera switching, adjustable curl sensitivity, arm-motion stabilization, coupled ring/pinky isolation, accidental multi-finger suppression, fast same-finger repeats, and **closed-fist damping** with the free hand.
 - **Structured Learn Library (Exercises & Full Mezmurs)**
   - **4 Progressive Exercises**: *Finger Training*, *Scale Exercises*, *General finger drills*, and *Prayer cadences*.
@@ -37,18 +37,26 @@ A zero-build, bilingual (**English / አማርኛ**) browser instrument, webcam 
 
 ## Quick Start
 
-No bundler or external npm dependencies are required. The local server uses [Bun](https://bun.sh/).
+Begena Trainer is a client-side TypeScript app built with [Vite](https://vite.dev/) and [Bun](https://bun.sh/). The production build runs on a static host. Camera frames and recordings stay on the device.
 
 ```bash
 git clone https://github.com/Hosea174/begena-trainer.git
 cd begena-trainer
+bun install
 bun run dev
 ```
 
-Then open **http://127.0.0.1:5173** in your browser.
+Open **http://localhost:5173**. To choose a different port, run `bun run dev --port 8080`.
 
-- Set `PORT` to run on a different port (`PORT=8080 bun run dev`).
-- Since all source files use standard ES modules, you can also serve the folder from any static HTTPS host. (**Webcam access and `AudioWorklet` require `localhost` or `HTTPS`.**)
+| Command | Purpose |
+|---|---|
+| `bun run dev` | Start Vite with hot reload |
+| `bun run typecheck` | Check the TypeScript source and tests |
+| `bun test` | Run the hand-tracking regression suite |
+| `bun run build` | Type-check and build the static site into `dist/` |
+| `bun run preview` | Serve the production build locally |
+
+Deploy `dist/` to a static HTTPS host. The [live site](https://begena-trainer.pages.dev/) builds from `main` on Cloudflare Pages with `bun install --frozen-lockfile && bun run build` and publishes `dist/`. Webcam access and AudioWorklet require localhost or HTTPS.
 
 ---
 
@@ -90,23 +98,27 @@ Example `.json` score:
 
 ```text
 begena-trainer/
-├── index.html                  # App markup, SVG begena artwork, and dialogs
-├── styles.css                  # Themes, skins, stage styling, and lesson strip layout
-├── app.js                      # UI state, localization, settings, and render loop
-├── engine.js                   # Web Audio engine, sample DSP, qenet presets, and input bindings
-├── audio/
-│   └── ks-processor.worklet.js # Karplus-Strong physical model & enzira leather-buzz worklet
-├── media.js                    # MediaPipe hand tracker, curl detector, and MediaRecorder takes
-├── stage-fx.js                 # Live canvas background, hand overlay, and vibrating string physics
-├── study.js                    # Learn library, per-key lyric ribbon, demo player, and session report
-├── lessons.js                  # Built-in exercises, full mezmur scores, and Temesgen lesson refs
-├── notes.js                    # Finger/string notation parser and .txt/.json score loader
-├── takes-ui.js                 # Audio/video recording controls and browser take drawer
-├── tour.js                     # Guided spotlight tour
-├── server.js                   # Zero-dependency Bun static dev server
-├── samples/play-begena/        # 17 recorded begena string MP3 samples
-├── mediapipe/                  # Bundled MediaPipe Vision WASM runtime & hand_landmarker.task
-└── fonts/                      # Bundled Inter font and SIL OFL 1.1 license
+├── index.html           # App markup, SVG instrument, and dialogs
+├── styles.css           # Themes, instrument styling, and lesson layout
+├── src/
+│   ├── app.ts           # Application state, settings, and render loop
+│   ├── engine.ts        # Web Audio, samples, tuning, and input
+│   ├── media.ts         # Camera tracking, curl detection, and recording
+│   ├── stage-fx.ts      # Canvas overlays and string animation
+│   ├── lessons.ts      # Built-in exercises and mezmur scores
+│   ├── notes.ts        # Score parsing and import
+│   ├── study.ts        # Lesson UI, demo playback, and practice reports
+│   ├── takes-ui.ts     # Recording controls and saved takes
+│   └── tour.ts         # Guided tour
+├── public/
+│   ├── audio/          # AudioWorklet processor
+│   ├── samples/        # Recorded string audio
+│   ├── mediapipe/      # Local vision runtime, WASM, and hand model
+│   └── fonts/          # Local Inter font and license
+├── tests/              # Bun hand-tracking regression tests
+├── vite.config.ts
+├── tsconfig.json
+└── bun.lock
 ```
 
 ---
@@ -127,13 +139,13 @@ begenaTrace.stats   // Inspect live thresholds, adaptive gains, and palm/arm mot
 
 - **Reference Instrument & Musical Traditions**: Inspired by traditional Ethiopian Orthodox Tewahdo begena pedagogy, the [Makense Begena Trainer](https://begena.makense.org/), and [Temesgen Hussein's Begena Course](https://www.temesgen.com/learn/begena).
 - **Hand Tracking**: Powered by [MediaPipe Hands / Tasks Vision](https://developers.google.com/mediapipe) (Apache-2.0).
-- **Typography**: Bundled `Inter` font licensed under the SIL Open Font License 1.1 (see [fonts/OFL.txt](fonts/OFL.txt)).
+- **Typography**: Bundled `Inter` font licensed under the SIL Open Font License 1.1 (see [public/fonts/OFL.txt](public/fonts/OFL.txt)).
 
 ---
 
 ## Contributing
 
-Issues and pull requests are welcome! When adding or editing built-in scores in `lessons.js`, make sure every line's syllable array matches the count of playable notes (`notes !== "-"`).
+Issues and pull requests are welcome! When adding or editing built-in scores in `src/lessons.ts`, make sure every line's syllable array matches the count of playable notes (`notes !== "-"`).
 
 ## License
 

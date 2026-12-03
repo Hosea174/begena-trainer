@@ -1,4 +1,4 @@
-import { PRESETS } from "./engine.js";
+import { PRESETS } from "./engine.ts";
 
 export const MAX_SCORE_SIZE = 32000;
 export const MAX_SCORE_TITLE = 80;
@@ -17,7 +17,7 @@ const messages = {
   storage: ["The saved notes library is unavailable.", "የተቀመጡት ኖታዎች አይገኙም።"],
 };
 
-export function noteError(code, line) {
+export function noteError(code: keyof typeof messages, line?: number) {
   return Object.assign(new Error(messages[code][0]), { code, line });
 }
 
@@ -27,7 +27,9 @@ export function errorText(error, language) {
   return `${language === "am" ? "መስመር" : "Line"} ${error.line} — ${translated}`;
 }
 
-export function parseNotation(text, mode = "finger") {
+export type Notation = (number | "-")[][][];
+
+export function parseNotation(text: string, mode = "finger"): Notation {
   if (typeof text !== "string" || !text.trim()) throw noteError("empty");
   if (text.length > MAX_SCORE_SIZE) throw noteError("size");
   if (mode !== "finger" && mode !== "string") throw noteError("mode");
@@ -82,7 +84,7 @@ export function readNotesFile(text, name = "") {
   return { title: record.title ?? fileTitle, notes: jsonNotes(record.notes), mode, preset, tempo };
 }
 
-export function createScore({ id, title, notes, mode = "string", preset, tempo = 72 }) {
+export function createScore({ id, title, notes, mode = "string", preset, tempo = 72 }: { id?: string; title: string; notes: string; mode?: string; preset?: string; tempo?: number }) {
   const lines = parseNotation(notes, mode);
   if (typeof title !== "string" || !title.trim() || title.trim().length > MAX_SCORE_TITLE) throw noteError("title");
   if (preset != null && !PRESETS.some(item => item.id === preset)) throw noteError("preset");
