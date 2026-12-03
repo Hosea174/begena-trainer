@@ -2,6 +2,8 @@
 
 A bilingual (**English / አማርኛ**) browser instrument, webcam hand-tracking trainer, and guided *mezmur* library for the Ethiopian ten-string **begena** (*በገና*).
 
+This project is a repurposed version of the [Makense Begena Trainer](https://begena.makense.org/), which provided the original inspiration.
+
 ---
 
 ## Features
@@ -137,7 +139,7 @@ begenaTrace.stats   // Inspect live thresholds, adaptive gains, and palm/arm mot
 
 ## Credits & Third-Party Notices
 
-- **Reference Instrument & Musical Traditions**: Inspired by traditional Ethiopian Orthodox Tewahdo begena pedagogy, the [Makense Begena Trainer](https://begena.makense.org/), and [Temesgen Hussein's Begena Course](https://www.temesgen.com/learn/begena).
+- **Reference Instrument & Musical Traditions**: Inspired by traditional Ethiopian Orthodox Tewahdo begena pedagogy and [Temesgen Hussein's Begena Course](https://www.temesgen.com/learn/begena).
 - **Hand Tracking**: Powered by [MediaPipe Hands / Tasks Vision](https://developers.google.com/mediapipe) (Apache-2.0).
 - **Typography**: Bundled `Inter` font licensed under the SIL Open Font License 1.1 (see [public/fonts/OFL.txt](public/fonts/OFL.txt)).
 
