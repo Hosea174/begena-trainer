@@ -681,6 +681,7 @@ export function setupMedia({
     changeFacing,
     startCamera,
     stopCamera,
+    stepCamera: camera.step,
     get cameraRunning() { return camera.running; },
     get cameraStatus() { return camera.status; },
     get cameraMirrored() { return camera.mirrored; },

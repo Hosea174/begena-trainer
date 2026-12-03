@@ -1319,7 +1319,7 @@ export function createCameraTracker({ video, onStatus, onFrame }: {
   }
 
   function scheduleFrame() {
-    if (frameRequest !== null || status !== "running" || !stream || !video) return;
+    if (frameRequest !== null || status !== "running" || !stream || !video || inference?.mode !== "worker") return;
     const attempt = version;
     const processFrame = (_now: number, metadata?: VideoFrameCallbackMetadata) => {
       if (attempt !== version) return;
@@ -1333,7 +1333,7 @@ export function createCameraTracker({ video, onStatus, onFrame }: {
   }
 
   async function detectFrame(now: number, metadata?: VideoFrameCallbackMetadata) {
-    if (status !== "running" || video.readyState < 2) return;
+    if (status !== "running" || !stream || !video || video.readyState < 2) return;
     const videoTime = metadata?.mediaTime ?? video.currentTime;
     if (videoTime === lastVideoTime) return;
     if (metadata && lastVideoTime !== -1 && videoTime > lastVideoTime) {
@@ -1358,7 +1358,9 @@ export function createCameraTracker({ video, onStatus, onFrame }: {
     lastTimestamp = timestamp;
     let measurement;
     try {
-      measurement = await backend.detect(video, timestamp);
+      measurement = backend.mode === "worker"
+        ? await backend.detect(video, timestamp)
+        : backend.detect(video, timestamp);
     } catch (cause) {
       if (attempt !== version) return;
       if (backend.mode === "worker") {
@@ -1494,6 +1496,11 @@ export function createCameraTracker({ video, onStatus, onFrame }: {
     },
     setSettings,
     switchCamera,
+    step(now: number) {
+      // Direct inference uses the display loop so it can consume the video
+      // immediately even if the browser delivers video callbacks sparsely.
+      if (inference?.mode === "main") void detectFrame(now);
+    },
     get status() { return status; },
     get error() { return error; },
     get running() { return status === "running"; },

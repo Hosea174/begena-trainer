@@ -696,6 +696,7 @@ for (const eventName of ["touchend", "pointerup", "click", "keydown"]) {
 }
 
 function renderLoop(now) {
+  media.stepCamera(now);
   stageFx.render({
     time: now,
     engine,

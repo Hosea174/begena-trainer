@@ -11,12 +11,16 @@ type WorkerReply =
   | { type: "error"; message: string }
   | ({ type: "result" } & Measurement);
 
-export type HandInference = {
-  mode: "worker" | "main";
-  fallbackReason?: string;
-  detect(video: HTMLVideoElement, timestamp: number): Promise<Measurement>;
-  close(): void;
-};
+export type HandInference = (
+  | {
+      mode: "worker";
+      detect(video: HTMLVideoElement, timestamp: number): Promise<Measurement>;
+    }
+  | {
+      mode: "main";
+      detect(video: HTMLVideoElement, timestamp: number): Measurement;
+    }
+) & { fallbackReason?: string; close(): void };
 
 function startWorker(signal: AbortSignal): Promise<HandInference> {
   return new Promise((resolve, reject) => {
@@ -111,7 +115,7 @@ export async function startHandInference(signal: AbortSignal, allowWorker = fals
   return {
     mode: "main",
     fallbackReason,
-    async detect(video, timestamp) {
+    detect(video, timestamp) {
       const start = performance.now();
       const result = landmarker.detectForVideo(video, timestamp);
       return { result, inferenceMs: performance.now() - start };
