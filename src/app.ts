@@ -47,7 +47,13 @@ type Preferences = {
   tray: boolean;
 };
 
-let saved: { settings?: Partial<Preferences>; sound?: ReturnType<BegenaEngine["snapshot"]> } = {};
+const PREFERENCES_VERSION = 2;
+
+let saved: {
+  version?: number;
+  settings?: Partial<Preferences>;
+  sound?: ReturnType<BegenaEngine["snapshot"]>;
+} = {};
 try {
   saved = JSON.parse(localStorage.getItem("begena.preferences") || "{}") || {};
 } catch {}
@@ -72,6 +78,13 @@ const settings = {
   flip: false,
   tray: false,
   ...saved.settings,
+  // Older installs could have thumb-first saved as the default. Migrate that
+  // preference once, then preserve any choice the player makes from here on.
+  keyOrder:
+    saved.version === PREFERENCES_VERSION &&
+    (saved.settings?.keyOrder === "thumb-first" || saved.settings?.keyOrder === "pinky-first")
+      ? saved.settings.keyOrder
+      : "pinky-first",
   theme: initialTheme === "light" ? "light" : "dark",
   skin: initialSkin,
 };
@@ -95,7 +108,7 @@ const persist = () => {
   try {
     localStorage.setItem(
       "begena.preferences",
-      JSON.stringify({ settings, sound: study?.prior || engine.snapshot() }),
+      JSON.stringify({ version: PREFERENCES_VERSION, settings, sound: study?.prior || engine.snapshot() }),
     );
   } catch {}
 };
