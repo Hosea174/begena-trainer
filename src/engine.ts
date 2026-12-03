@@ -60,7 +60,7 @@ export function noteName(midi) {
   return `${NOTES[((semitone % 12) + 12) % 12]}${Math.floor(semitone / 12) - 1}`;
 }
 
-export function getKeyboardMap(order = "pinky-first") {
+export function getKeyboardMap(order = "thumb-first") {
   return Object.fromEntries(
     PLAY_STRINGS.flatMap((played, index) => {
       const keyIndex = order === "thumb-first" ? index : FINGERS.length - 1 - index;
@@ -1066,7 +1066,7 @@ export function bindInstrument(
   {
     getStringAt = event => Number(document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>("[data-string]")?.dataset.string),
     getCrossedStrings,
-    keyOrder = () => "pinky-first",
+    keyOrder = () => "thumb-first",
     isBlocked = () => Boolean(document.querySelector("dialog[open]")),
   }: InstrumentInputOptions = {},
 ) {

@@ -47,7 +47,7 @@ type Preferences = {
   tray: boolean;
 };
 
-const PREFERENCES_VERSION = 2;
+const PREFERENCES_VERSION = 3;
 
 let saved: {
   version?: number;
@@ -74,17 +74,17 @@ const settings = {
   hand: "left",
   facing: "user",
   sensitivity: 0.1,
-  keyOrder: "pinky-first",
+  keyOrder: "thumb-first",
   flip: false,
   tray: false,
   ...saved.settings,
-  // Older installs could have thumb-first saved as the default. Migrate that
-  // preference once, then preserve any choice the player makes from here on.
+  // The first played string belongs to the thumb. Migrate older saved orders
+  // once, then preserve any choice the player makes from here on.
   keyOrder:
     saved.version === PREFERENCES_VERSION &&
     (saved.settings?.keyOrder === "thumb-first" || saved.settings?.keyOrder === "pinky-first")
       ? saved.settings.keyOrder
-      : "pinky-first",
+      : "thumb-first",
   theme: initialTheme === "light" ? "light" : "dark",
   skin: initialSkin,
 };
