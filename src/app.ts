@@ -74,7 +74,6 @@ const settings = {
   hand: "left",
   facing: "user",
   sensitivity: 0.1,
-  keyOrder: "thumb-first",
   flip: false,
   tray: false,
   ...saved.settings,
