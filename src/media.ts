@@ -1,3 +1,5 @@
+import { startHandInference, type HandInference } from "./hand-inference.ts";
+
 export const FINGER_NAMES = ["thumb", "index", "middle", "ring", "pinky"] as const;
 export type Finger = typeof FINGER_NAMES[number];
 type Landmark = { x: number; y: number; z?: number };
@@ -14,6 +16,7 @@ export type CameraPluck = {
   stringIndex: number;
   velocity: number;
   tip: Landmark;
+  curlMs: number | null;
 };
 
 declare global {
@@ -76,8 +79,6 @@ function isCoupledPair(a, b) {
   return COUPLED_PAIRS.some(p => (p.a === a && p.b === b) || (p.b === a && p.a === b));
 }
 
-const CDN_VISION_URL = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21";
-const CDN_HAND_MODEL = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";
 
 const clamp = (value, min, max) => (value < min ? min : value > max ? max : value);
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -992,6 +993,9 @@ export function createHandProcessor({ playingHand = "Left", sensitivity = 0.1 } 
             stringIndex,
             velocity: strike.velocity,
             tip: viewPoints[FINGER_TIPS[strike.finger]],
+            curlMs: detectors[strike.finger].bout
+              ? nowMs - detectors[strike.finger].bout.startedAt
+              : null,
           });
         }
       } else if (role === "damp") {
@@ -1055,40 +1059,6 @@ export function createHandProcessor({ playingHand = "Left", sensitivity = 0.1 } 
   };
 }
 
-async function loadHandModel() {
-  let vision;
-  let wasmBase;
-  let modelAssetPath;
-  try {
-    const moduleUrl = new URL("./mediapipe/vision_bundle.mjs", document.baseURI).href;
-    vision = await import(/* @vite-ignore */ moduleUrl);
-    wasmBase = new URL("./mediapipe/wasm", document.baseURI).href;
-    modelAssetPath = new URL("./mediapipe/hand_landmarker.task", document.baseURI).href;
-  } catch {
-    vision = await import(/* @vite-ignore */ `${CDN_VISION_URL}/vision_bundle.mjs`);
-    wasmBase = `${CDN_VISION_URL}/wasm`;
-    modelAssetPath = CDN_HAND_MODEL;
-  }
-
-  const { FilesetResolver, HandLandmarker } = vision;
-  const files = await FilesetResolver.forVisionTasks(wasmBase);
-  const createWithDelegate = delegate =>
-    HandLandmarker.createFromOptions(files, {
-      baseOptions: { modelAssetPath, delegate },
-      runningMode: "VIDEO",
-      numHands: 2,
-      minHandDetectionConfidence: 0.5,
-      minHandPresenceConfidence: 0.5,
-      minTrackingConfidence: 0.5,
-    });
-
-  try {
-    return await createWithDelegate("GPU");
-  } catch {
-    return await createWithDelegate("CPU");
-  }
-}
-
 export async function listCameras() {
   try {
     const devices = await navigator.mediaDevices?.enumerateDevices?.();
@@ -1102,15 +1072,18 @@ export async function countCameras() {
   return (await listCameras()).length;
 }
 
-export function createCameraTracker({ video, onStatus }: {
+export function createCameraTracker({ video, onStatus, onFrame }: {
   video?: HTMLVideoElement;
   onStatus?: (status: string, error?: unknown) => void;
+  onFrame?: (frame: ReturnType<ReturnType<typeof createHandProcessor>["process"]>, now: number) => void;
 } = {}) {
   const processor = createHandProcessor({ playingHand: "Left", sensitivity: 0.1 });
   let status = "off";
   let error = null;
   let stream = null;
-  let landmarker = null;
+  let inference: HandInference | null = null;
+  let inferenceLifetime: AbortController | null = null;
+  let inFlight: object | null = null;
   let facing = "user";
   let deviceId = "";
   let version = 0;
@@ -1118,6 +1091,13 @@ export function createCameraTracker({ video, onStatus }: {
   let lastDetect = 0;
   let lastTimestamp = 0;
   let fps = 0;
+  let videoFps = 0;
+  let lastPresentedFrames = 0;
+  let inferenceMs = 0;
+  let skippedBusyFrames = 0;
+  let workerFailure: string | null = null;
+  let frameRequest: number | null = null;
+  const useVideoFrames = typeof video?.requestVideoFrameCallback === "function";
 
   function setStatus(next, cause = null) {
     status = next;
@@ -1139,22 +1119,33 @@ export function createCameraTracker({ video, onStatus }: {
   }
 
   function releaseStream() {
+    if (frameRequest !== null) {
+      if (useVideoFrames) video.cancelVideoFrameCallback(frameRequest);
+      else cancelAnimationFrame(frameRequest);
+      frameRequest = null;
+    }
     for (const track of stream?.getTracks() ?? []) track.stop();
     stream = null;
     if (video) video.srcObject = null;
+    lastVideoTime = -1;
+    lastDetect = 0;
+    lastPresentedFrames = 0;
+    fps = videoFps = inferenceMs = 0;
+    skippedBusyFrames = 0;
   }
 
   function release() {
     version++;
     releaseStream();
-    landmarker?.close();
-    landmarker = null;
+    inferenceLifetime?.abort();
+    inferenceLifetime = null;
+    inference?.close();
+    inference = null;
+    inFlight = null;
     processor.reset();
     deviceId = "";
-    lastVideoTime = -1;
-    lastDetect = 0;
     lastTimestamp = 0;
-    fps = 0;
+    workerFailure = null;
   }
 
   async function requestStream(nextFacing, targetDeviceId = "") {
@@ -1219,7 +1210,6 @@ export function createCameraTracker({ video, onStatus }: {
     video.playsInline = true;
     await video.play();
     if (attempt !== version) return false;
-    lastVideoTime = -1;
     processor.reset();
 
     for (const track of nextStream.getVideoTracks()) {
@@ -1241,10 +1231,12 @@ export function createCameraTracker({ video, onStatus }: {
     release();
     setSettings(settings);
     const attempt = version;
+    inferenceLifetime = new AbortController();
+    const { signal } = inferenceLifetime;
     setStatus("starting");
 
     try {
-      const modelPromise = loadHandModel();
+      const modelPromise = startHandInference(signal);
       modelPromise.catch(() => {});
       const requestedStream = await requestStream(facing);
       if (attempt !== version) {
@@ -1258,8 +1250,9 @@ export function createCameraTracker({ video, onStatus }: {
         loaded.close();
         return false;
       }
-      landmarker = loaded;
+      inference = loaded;
       setStatus("running");
+      scheduleFrame();
       return true;
     } catch (cause) {
       if (attempt === version) {
@@ -1271,9 +1264,15 @@ export function createCameraTracker({ video, onStatus }: {
   }
 
   async function restoreCamera(prevFacing, prevDeviceId, attempt, cause) {
+    if (attempt !== version) return;
+    releaseStream();
     try {
       const fallbackStream = await requestStream(prevFacing, prevDeviceId);
-      if (attempt === version) await attachStream(fallbackStream, prevFacing, attempt);
+      if (attempt !== version) {
+        for (const track of fallbackStream.getTracks()) track.stop();
+        return;
+      }
+      if (await attachStream(fallbackStream, prevFacing, attempt)) scheduleFrame();
     } catch {
       if (attempt === version) {
         release();
@@ -1291,7 +1290,7 @@ export function createCameraTracker({ video, onStatus }: {
     }
     const previous = facing;
     const previousDeviceId = deviceId;
-    const attempt = version;
+    const attempt = ++version;
     releaseStream();
     try {
       let nextStream;
@@ -1307,7 +1306,8 @@ export function createCameraTracker({ video, onStatus }: {
         for (const track of nextStream.getTracks()) track.stop();
         return false;
       }
-      await attachStream(nextStream, normalized, attempt);
+      if (!(await attachStream(nextStream, normalized, attempt))) return false;
+      scheduleFrame();
       return true;
     } catch (cause) {
       await restoreCamera(previous, previousDeviceId, attempt, cause);
@@ -1315,21 +1315,76 @@ export function createCameraTracker({ video, onStatus }: {
     }
   }
 
-  function detectFrame(now = performance.now()) {
-    if (status !== "running" || !landmarker || !video || video.readyState < 2) return null;
-    if (video.currentTime === lastVideoTime) return null;
-    lastVideoTime = video.currentTime;
+  function scheduleFrame() {
+    if (frameRequest !== null || status !== "running" || !stream || !video) return;
+    const attempt = version;
+    const processFrame = (_now: number, metadata?: VideoFrameCallbackMetadata) => {
+      if (attempt !== version) return;
+      frameRequest = null;
+      void detectFrame(performance.now(), metadata);
+      scheduleFrame();
+    };
+    frameRequest = useVideoFrames
+      ? video.requestVideoFrameCallback(processFrame)
+      : requestAnimationFrame(processFrame);
+  }
 
+  async function detectFrame(now: number, metadata?: VideoFrameCallbackMetadata) {
+    if (status !== "running" || video.readyState < 2) return;
+    const videoTime = metadata?.mediaTime ?? video.currentTime;
+    if (videoTime === lastVideoTime) return;
+    if (metadata && lastVideoTime !== -1 && videoTime > lastVideoTime) {
+      const presented = metadata.presentedFrames - lastPresentedFrames;
+      const rate = presented / (videoTime - lastVideoTime);
+      if (presented > 0) videoFps = videoFps ? videoFps * 0.9 + rate * 0.1 : rate;
+    }
+    lastVideoTime = videoTime;
+    lastPresentedFrames = metadata?.presentedFrames ?? 0;
+
+    const backend = inference;
+    if (!backend) return;
+    if (inFlight) {
+      skippedBusyFrames++;
+      return;
+    }
+    const pending = {};
+    inFlight = pending;
+    const attempt = version;
+    const { signal } = inferenceLifetime;
     const timestamp = Math.max(now, lastTimestamp + 0.001);
     lastTimestamp = timestamp;
-    let result;
+    let measurement;
     try {
-      result = landmarker.detectForVideo(video, timestamp);
+      measurement = await backend.detect(video, timestamp);
     } catch (cause) {
-      release();
-      setStatus("error", cause);
-      return null;
+      if (attempt !== version) return;
+      if (backend.mode === "worker") {
+        workerFailure = String(cause);
+        backend.close();
+        inference = null;
+        processor.reset();
+        try {
+          const fallback = await startHandInference(signal, false);
+          // A lens switch keeps this camera session, while Stop aborts it.
+          if (signal.aborted) fallback.close();
+          else inference = fallback;
+          return;
+        } catch (error) {
+          if (signal.aborted) return;
+          cause = error;
+        }
+      }
+      if (!signal.aborted) {
+        release();
+        setStatus("error", cause);
+      }
+      return;
+    } finally {
+      if (inFlight === pending) inFlight = null;
     }
+    if (attempt !== version) return;
+    const { result, inferenceMs: frameInferenceMs } = measurement;
+    inferenceMs = inferenceMs ? inferenceMs * 0.9 + frameInferenceMs * 0.1 : frameInferenceMs;
 
     if (lastDetect > 0) {
       const instantFps = 1000 / Math.max(1, now - lastDetect);
@@ -1337,9 +1392,20 @@ export function createCameraTracker({ video, onStatus }: {
     }
     lastDetect = now;
     const out = processor.process(result, now, facing === "user");
+    const readyAt = performance.now();
+    onFrame?.(out, readyAt);
     if (trace) {
       trace.frames.push({
         t: Math.round(now * 10) / 10,
+        mediaTime: videoTime,
+        presentedFrames: metadata?.presentedFrames ?? null,
+        captureAgeMs: metadata?.captureTime == null ? null : now - metadata.captureTime,
+        inferenceMs: frameInferenceMs,
+        trackingMs: readyAt - now,
+        inferenceMode: backend.mode,
+        skippedBusyFrames,
+        processedFps: fps,
+        presentedFps: videoFps || null,
         mirrored: facing === "user",
         palmTurnRate: processor.palmTurnRate,
         armMotion: processor.armMotion,
@@ -1347,6 +1413,7 @@ export function createCameraTracker({ video, onStatus }: {
           finger: p.finger,
           stringNumber: p.stringNumber,
           velocity: Math.round(p.velocity * 1000) / 1000,
+          curlMs: p.curlMs,
         })),
         hands: (result.landmarks ?? []).map((points, i) => ({
           side: (result.handedness ?? result.handednesses)?.[i]?.[0]?.categoryName ?? null,
@@ -1356,7 +1423,6 @@ export function createCameraTracker({ video, onStatus }: {
       });
       if (trace.frames.length >= 36000) stopTrace();
     }
-    return out;
   }
 
   // Raw landmark capture for tuning the detector against real hands. From the browser
@@ -1398,6 +1464,13 @@ export function createCameraTracker({ video, onStatus }: {
       stop: stopTrace,
       get stats() {
         return {
+          processedFps: fps,
+          presentedFps: videoFps || null,
+          cameraSettingFps: stream?.getVideoTracks()[0]?.getSettings().frameRate ?? null,
+          inferenceMs,
+          inferenceMode: inference?.mode ?? null,
+          workerFailure: workerFailure ?? inference?.fallbackReason ?? null,
+          skippedBusyFrames,
           playingHand: processor.playingHand,
           sensitivity: processor.sensitivity,
           palmTurnRate: processor.palmTurnRate,
@@ -1418,7 +1491,6 @@ export function createCameraTracker({ video, onStatus }: {
     },
     setSettings,
     switchCamera,
-    detectFrame,
     get status() { return status; },
     get error() { return error; },
     get running() { return status === "running"; },

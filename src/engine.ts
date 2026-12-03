@@ -536,6 +536,18 @@ export class BegenaEngine extends EventTarget {
     this.restore({ presetId: this.presetId, layout: this.layout, soundSource: this.soundSource });
   }
 
+  isSoundAtDefault() {
+    const active = activeDefaults(this.layout);
+    return (
+      this.rootMidi === DEFAULT_SOUND.rootMidi &&
+      Math.abs(this.buzz - DEFAULT_SOUND.buzz) < 1e-6 &&
+      Math.abs(this.rattle - DEFAULT_SOUND.rattle) < 1e-6 &&
+      Math.abs(this.volume - DEFAULT_SOUND.volume) < 1e-6 &&
+      this.tunes.every(tune => tune.semitones === 0 && tune.cents === 0) &&
+      this.active.every((enabled, index) => enabled === active[index])
+    );
+  }
+
   setPreset(id) {
     if (!PRESETS.some(item => item.id === id)) return;
     this.silence();

@@ -33,7 +33,6 @@ export function setupStudy({
   lang,
   keyOrder,
   onSoundChange,
-  onTargetChange,
   onWrong,
   notify,
 }) {
@@ -305,7 +304,6 @@ export function setupStudy({
     const item = session?.lesson;
     ribbon["lesson-bar"].hidden = !item;
     if (!item) {
-      onTargetChange?.(null);
       return;
     }
 
@@ -331,7 +329,6 @@ export function setupStudy({
         lineCaptionNode.hidden = true;
         lineCaptionNode.textContent = "";
       }
-      onTargetChange?.(null);
       const acc = session.accuracy;
       const accText = acc !== null ? ` · ${acc}%` : "";
       ribbon["lesson-result"].textContent = t(
@@ -462,7 +459,6 @@ export function setupStudy({
     }
 
     document.querySelector(`[data-string="${activeTarget}"]`)?.classList.add("is-target");
-    onTargetChange?.(activeTarget);
   }
 
   function openReport(stopAudio = true) {

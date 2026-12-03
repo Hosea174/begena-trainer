@@ -101,7 +101,6 @@ let resetUndoSnapshot = null;
 let noticeMessage = "";
 let noticeUntil = 0;
 let lastStatusTick = 0;
-let prevCameraRunning = false;
 
 const persist = () => {
   try {
@@ -331,18 +330,6 @@ const pads = PLAY_STRINGS.map((n, i) => {
   return { btn, title, finger, n, i };
 });
 
-function isSoundAtDefault() {
-  const defaults = new BegenaEngine({ presetId: engine.presetId, layout: engine.layout, soundSource: engine.soundSource });
-  return (
-    engine.rootMidi === defaults.rootMidi &&
-    Math.abs(engine.buzz - defaults.buzz) < 1e-6 &&
-    Math.abs(engine.rattle - defaults.rattle) < 1e-6 &&
-    Math.abs(engine.volume - defaults.volume) < 1e-6 &&
-    engine.tunes.every(tune => tune.semitones === 0 && tune.cents === 0) &&
-    engine.active.every((val, idx) => val === defaults.active[idx])
-  );
-}
-
 function effectiveFlip() {
   const autoFlip = Boolean(media?.cameraRunning && (settings.hand === "left") === (settings.facing === "user"));
   return autoFlip !== Boolean(settings.flip);
@@ -462,7 +449,7 @@ function refresh() {
     btn.disabled = !engine.active[n - 1];
   }
 
-  const atDefault = isSoundAtDefault();
+  const atDefault = engine.isSoundAtDefault();
   if (resetUndoSnapshot && !atDefault) resetUndoSnapshot = null;
   const resetBtn = $<HTMLButtonElement>("reset-settings-btn");
   if (resetBtn) {
@@ -623,7 +610,6 @@ study = setupStudy({
   lang,
   keyOrder: () => settings.keyOrder,
   onSoundChange: refresh,
-  onTargetChange: () => stageFx?.measure(),
   onWrong: stringNumber => stageFx?.markWrong(stringNumber),
   notify,
 });
@@ -710,11 +696,6 @@ for (const eventName of ["touchend", "pointerup", "click", "keydown"]) {
 }
 
 function renderLoop(now) {
-  if (media.cameraRunning !== prevCameraRunning) {
-    prevCameraRunning = media.cameraRunning;
-    refresh();
-  }
-  media.stepCamera(now);
   stageFx.render({
     time: now,
     engine,

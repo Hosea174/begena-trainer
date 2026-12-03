@@ -46,6 +46,7 @@ export function createStageRenderer({ stage, bgCanvas, fxCanvas, stringsContaine
   });
 
   let metrics = null;
+  let lastBackdrop = null;
   const pluckedAt = new Float64Array(10).fill(-1e9);
   const wrongAt = new Float64Array(10).fill(-1e9);
   const vibratingState = new Uint8Array(10);
@@ -467,7 +468,19 @@ export function createStageRenderer({ stage, bgCanvas, fxCanvas, stringsContaine
     if (!metrics) measure();
     if (!metrics) return;
 
-    drawDepthBackdrop({ hands, video, showVideo, isDark });
+    const depthHands = showVideo ? hands : null;
+    const videoWidth = showVideo ? video?.videoWidth : 0;
+    const videoHeight = showVideo ? video?.videoHeight : 0;
+    if (
+      lastBackdrop?.metrics !== metrics ||
+      lastBackdrop.depthHands !== depthHands ||
+      lastBackdrop.isDark !== isDark ||
+      lastBackdrop.videoWidth !== videoWidth ||
+      lastBackdrop.videoHeight !== videoHeight
+    ) {
+      drawDepthBackdrop({ hands, video, showVideo, isDark });
+      lastBackdrop = { metrics, depthHands, isDark, videoWidth, videoHeight };
+    }
 
     const { width, height, dpr, strings } = metrics;
     fxCtx.setTransform(dpr, 0, 0, dpr, 0, 0);

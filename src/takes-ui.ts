@@ -281,6 +281,7 @@ export function setupMedia({
 
   const camera = createCameraTracker({
     video,
+    onFrame: handleCameraFrame,
     onStatus(state, error) {
       if (state === "running") {
         void refreshCameraAvailability();
@@ -413,16 +414,7 @@ export function setupMedia({
     onCameraChange(camera.status, camera.error);
   }
 
-  function stepCamera(now) {
-    if (!camera.running) {
-      if (latestHands.length || latestDamping) {
-        latestHands = [];
-        latestDamping = false;
-      }
-      return null;
-    }
-    const frame = camera.detectFrame(now);
-    if (!frame) return null;
+  function handleCameraFrame(frame, now: number) {
     latestHands = frame.hands;
     latestDamping = frame.damping;
     if (frame.dampStart) engine.silence();
@@ -434,7 +426,6 @@ export function setupMedia({
         }
       }
     }
-    return frame;
   }
 
   function showMenu(open, focus = true) {
@@ -690,7 +681,6 @@ export function setupMedia({
     changeFacing,
     startCamera,
     stopCamera,
-    stepCamera,
     get cameraRunning() { return camera.running; },
     get cameraStatus() { return camera.status; },
     get cameraMirrored() { return camera.mirrored; },
