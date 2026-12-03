@@ -1,5 +1,7 @@
 # Begena Trainer · በገና መለማመጃ
 
+[Try the live demo](https://begena-trainer.pages.dev/)
+
 A bilingual (**English / አማርኛ**) browser instrument, webcam hand-tracking trainer, and guided *mezmur* library for the Ethiopian ten-string **begena** (*በገና*).
 
 This project is a repurposed version of the [Makense Begena Trainer](https://begena.makense.org/), which provided the original inspiration.
