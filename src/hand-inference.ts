@@ -80,7 +80,7 @@ function startWorker(signal: AbortSignal): Promise<HandInference> {
   });
 }
 
-export async function startHandInference(signal: AbortSignal, allowWorker = true): Promise<HandInference> {
+export async function startHandInference(signal: AbortSignal, allowWorker = false): Promise<HandInference> {
   let fallbackReason: string | undefined;
   if (allowWorker && typeof Worker === "function" && typeof createImageBitmap === "function") {
     try {

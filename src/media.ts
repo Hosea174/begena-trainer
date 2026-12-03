@@ -1236,7 +1236,10 @@ export function createCameraTracker({ video, onStatus, onFrame }: {
     setStatus("starting");
 
     try {
-      const modelPromise = startHandInference(signal);
+      // Direct video input avoids the worker's per-frame bitmap copy and transfer.
+      // Keep the worker available for comparison on devices where it helps.
+      const preferWorker = new URLSearchParams(window.location.search).get("tracking") === "worker";
+      const modelPromise = startHandInference(signal, preferWorker);
       modelPromise.catch(() => {});
       const requestedStream = await requestStream(facing);
       if (attempt !== version) {
