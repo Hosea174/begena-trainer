@@ -1,7 +1,6 @@
 import { getKeyboardMap, noteName, PRESETS, STRING_LABELS } from "./engine.ts";
 import { customLessons, lessons, newSession, removeLesson, saveLesson, stringFor, type Lesson } from "./lessons.ts";
 import { createScore, errorText, MAX_SCORE_SIZE, noteError, parseNotation, readNotesFile } from "./notes.ts";
-import { searchRank } from "./search.ts";
 
 export function elt(tag, text, className) {
   const node = document.createElement(tag);
@@ -50,8 +49,6 @@ export function setupStudy({
   const textarea = notes["notes-textarea"];
   const file = notes["notes-file-input"];
   const libraryDialog = learn["learn-dialog"];
-  const searchInput = el("library-search") as HTMLInputElement;
-  let libraryFilter = "all";
   const importDialog = notes["notes-import-dialog"];
   const reportDialog = reportUi["practice-report-dialog"];
   const errorNode = notes["notes-error"];
@@ -197,23 +194,11 @@ export function setupStudy({
       return byLinesDesc(a, b);
     };
     const sortedSaved = [...saved].sort(byLinesDesc);
-    let resultCount = 0;
-    for (const [category, id, items] of [
-      ["exercises", "learn-exercises-list", practice.filter(lesson => lesson.kind === "Exercise")],
-      ["songs", "learn-songs-list", practice.filter(lesson => lesson.kind === "Score").sort(byScoreOrder)],
-      ["saved", "learn-imported-list", sortedSaved],
-    ] as const) {
-      const matches = items.map(item => ({ item, rank: searchRank(searchInput.value, [item.title, item.geez, item.by, presetName(item.preset)]) }))
-        .filter(match => Number.isFinite(match.rank)).sort((a, b) => a.rank - b.rank).map(match => match.item);
-      const visible = libraryFilter === "all" || libraryFilter === category;
-      displayCatalog(learn[id], matches);
-      learn[id].closest("section").hidden = !visible || (!matches.length && (category !== "saved" || !!searchInput.value.trim() || !!saved.length));
-      if (visible) resultCount += matches.length;
-    }
-    el("library-result-count").textContent = t(`${resultCount} results`, `${resultCount} ውጤቶች`);
-    el("library-no-results").hidden = resultCount > 0;
+    displayCatalog(learn["learn-exercises-list"], practice.filter(lesson => lesson.kind === "Exercise"));
+    displayCatalog(learn["learn-songs-list"], practice.filter(lesson => lesson.kind === "Score").sort(byScoreOrder));
+    displayCatalog(learn["learn-imported-list"], sortedSaved);
     displayCatalog(notes["imported-songs-list"], sortedSaved);
-    learn["learn-imported-empty"].hidden = !!saved.length || !!searchInput.value.trim();
+    learn["learn-imported-empty"].hidden = !!saved.length;
     notes["imported-songs-empty"].hidden = !!saved.length;
   }
 
@@ -227,21 +212,6 @@ export function setupStudy({
     closeDialogs(libraryDialog);
     renderCatalogs();
     if (!libraryDialog.open) libraryDialog.showModal();
-    searchInput.focus();
-  }
-
-  searchInput.addEventListener("input", renderCatalogs);
-  el("library-search-clear").addEventListener("click", () => {
-    searchInput.value = "";
-    renderCatalogs();
-    searchInput.focus();
-  });
-  for (const button of document.querySelectorAll<HTMLButtonElement>("[data-library-filter]")) {
-    button.addEventListener("click", () => {
-      libraryFilter = button.dataset.libraryFilter;
-      for (const peer of document.querySelectorAll("[data-library-filter]")) peer.setAttribute("aria-pressed", String(peer === button));
-      renderCatalogs();
-    });
   }
 
   function openImport() {

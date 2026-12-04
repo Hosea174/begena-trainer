@@ -1,6 +1,4 @@
 import { PLAY_STRINGS } from "./engine.ts";
-import nigatSongs from "./data/nigat-songs.json";
-import { latinAlias } from "./search.ts";
 import { createScore, noteError, parseNotation, type Notation } from "./notes.ts";
 
 export { parseNotation };
@@ -113,13 +111,6 @@ const HODE_A = "4245 313 15423 312";
 const HODE_B = "4245 313 15442 222";
 
 export const lessons: Lesson[] = [
-  ...nigatSongs.map(song => ({
-    ...song,
-    title: latinAlias(song.geez).replace(/\b\w/g, char => char.toUpperCase()),
-    kind: "Score",
-    by: song.by === "Nigat Systems" ? song.by : `${song.by} · Nigat Systems`,
-    lines: parseNotation(song.notes),
-  })),
   buildExercise({
     id: "temesgen-finger-training",
     title: "Finger Training",

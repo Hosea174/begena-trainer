@@ -1152,10 +1152,10 @@
     </dialog>
 
     <!-- 2. Learn / Practice Mezmurs Dialog -->
-    <dialog class="modal-dialog library-dialog" id="learn-dialog" aria-labelledby="learn-dialog-title">
+    <dialog class="modal-dialog modal-lg" id="learn-dialog" aria-labelledby="learn-dialog-title">
       <div class="dialog-head">
         <div>
-          <h2 class="dialog-title" id="learn-dialog-title" data-am="የመዝሙር ዝርዝር">Song library</h2>
+          <h2 class="dialog-title" id="learn-dialog-title" data-am="ተማር">Learn</h2>
           <p class="dialog-subtitle" data-am="ደረጃ በደረጃ የጣት ልምምዶች እና የመዝሙር ኖታዎች።">
             Step-by-step finger exercises and mezmur scores.
           </p>
@@ -1173,25 +1173,7 @@
         </button>
       </div>
 
-      <div class="library-tools">
-        <label for="library-search" class="field-name" data-am="መዝሙር ፈልግ">Find a song</label>
-        <div class="library-search-row">
-          <input id="library-search" type="search" class="text-input" maxlength="120" autocomplete="off" spellcheck="false" placeholder="Search in English or አማርኛ" data-am-placeholder="በአማርኛ ወይም በእንግሊዝኛ ፈልግ" aria-describedby="library-search-help" />
-          <button id="library-search-clear" class="btn btn-quiet" type="button" data-am="አጽዳ">Clear</button>
-        </div>
-        <p class="empty-note" id="library-search-help" data-am="በርዕስ፣ በዘማሪ ወይም በቅኝት ፈልግ። ትንሽ የፊደል ስህተት ቢኖርም ይፈልጋል።">Search titles, artists or qenet. Small typos are welcome.</p>
-        <div class="library-toolbar">
-          <div class="library-filters" role="group" aria-label="Library category" data-am-aria="የዝርዝሩ ምድብ">
-            <button type="button" class="btn btn-quiet" data-library-filter="all" aria-pressed="true" data-am="ሁሉም">All</button>
-            <button type="button" class="btn btn-quiet" data-library-filter="songs" aria-pressed="false" data-am="መዝሙሮች">Songs</button>
-            <button type="button" class="btn btn-quiet" data-library-filter="exercises" aria-pressed="false" data-am="ልምምዶች">Exercises</button>
-            <button type="button" class="btn btn-quiet" data-library-filter="saved" aria-pressed="false" data-am="የእኔ ኖታዎች">My notes</button>
-          </div>
-          <p id="library-result-count" class="empty-note" role="status" aria-live="polite" aria-atomic="true"></p>
-        </div>
-      </div>
       <div class="modal-body learn-sections">
-        <p id="library-no-results" class="empty-state-box" hidden data-am="ምንም አልተገኘም። ሌላ አጻጻፍ ይሞክሩ ወይም ፍለጋውን ያጽዱ።">No matches. Try another spelling or clear your search.</p>
         <section class="learn-section">
           <h3 class="section-label" data-am="መሠረታዊ መልመጃዎች">Exercises</h3>
           <div class="catalog-list" id="learn-exercises-list"></div>
